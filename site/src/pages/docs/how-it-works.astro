@@ -3,21 +3,21 @@ import Docs from '../../layouts/Docs.astro';
 ---
 <Docs title="How it works — vibestats">
   <h1>How it works</h1>
-  <p>vibestats tracks your Claude Code usage across machines and surfaces it as a public heatmap on your GitHub profile and on <code>vibestats.dev</code>.</p>
+  <p>vibestats tracks your Claude Code and Codex usage across machines and surfaces it as a public heatmap on your GitHub profile and on <code>vibestats.dev</code>.</p>
 
   <h2>Architecture</h2>
-  <pre>Claude Code sessions
+<pre>Claude Code and Codex sessions
         │
         ▼  Stop/SessionStart hooks
   Rust binary (vibestats)
-        │  reads ~/.claude/projects/**/*.jsonl
+        │  reads ~/.claude/projects/**/*.jsonl and ~/.codex/sessions/**/*.jsonl
         │  pushes per-machine daily JSON
         ▼
   vibestats-data (private GitHub repo)
-  └── machines/year=.../day=.../machine_id=.../data.json
+  └── machines/year=.../day=.../harness=.../machine_id=.../data.json
         │
         ▼  daily GitHub Actions cron
-  stephenleo/vibestats@v1
+  stephenleo/vibestats@v2
   (aggregate.py + generate_svg.py + update_readme.py)
         │
         ├──► username/username/vibestats/heatmap.svg
@@ -29,13 +29,13 @@ import Docs from '../../layouts/Docs.astro';
   <h2>Data flow explained</h2>
   <ol>
     <li>
-      <strong>Claude Code writes JSONL files</strong> — Every Claude Code session appends conversation events to <code>~/.claude/projects/**/*.jsonl</code> on your local machine.
+      <strong>Local tools write usage state</strong> — Claude Code writes JSONL files under <code>~/.claude/projects/</code>; Codex writes rollout JSONL files under <code>~/.codex/sessions/</code>.
     </li>
     <li>
-      <strong>Rust binary syncs on session end</strong> — The <code>vibestats</code> binary is invoked via Stop and SessionStart hooks in <code>~/.claude/settings.json</code>. It reads the JSONL files and pushes per-machine daily JSON to your private <code>vibestats-data</code> GitHub repository.
+      <strong>Rust binary syncs on session end</strong> — The <code>vibestats</code> binary is invoked via Stop and SessionStart hooks. It reads all supported harnesses and pushes per-machine daily JSON to your private <code>vibestats-data</code> GitHub repository.
     </li>
     <li>
-      <strong>GitHub Actions aggregates daily</strong> — A scheduled cron workflow in <code>vibestats-data</code> runs <code>stephenleo/vibestats@v1</code> daily. It runs <code>aggregate.py</code> to combine data across machines, <code>generate_svg.py</code> to produce a heatmap SVG, and <code>update_readme.py</code> to embed the heatmap in your GitHub profile README.
+      <strong>GitHub Actions aggregates daily</strong> — A scheduled cron workflow in <code>vibestats-data</code> runs <code>stephenleo/vibestats@v2</code> daily. It runs <code>aggregate.py</code> to combine data across machines, <code>generate_svg.py</code> to produce a heatmap SVG, and <code>update_readme.py</code> to embed the heatmap in your GitHub profile README.
     </li>
     <li>
       <strong>Profile README is updated</strong> — The <code>update_readme.py</code> script patches the <code>&lt;!-- vibestats-start --&gt;</code> / <code>&lt;!-- vibestats-end --&gt;</code> section in your <code>username/username</code> profile README with the freshly generated <code>heatmap.svg</code>.
@@ -47,4 +47,24 @@ import Docs from '../../layouts/Docs.astro';
 
   <h2>Multi-machine support</h2>
   <p>Each machine writes to its own path in <code>vibestats-data</code> using a unique machine ID. The aggregation step merges data from all machines before generating the heatmap, so your activity from every machine is reflected in a single view.</p>
+
+  <h2>Long-term retention</h2>
+  <p>By default, <a href="https://code.claude.com/docs/en/data-usage">Claude Code deletes local session transcripts in <code>~/.claude/projects/</code> after 30 days</a> (controlled by the <code>cleanupPeriodDays</code> setting). vibestats persists aggregated daily stats to your private <code>vibestats-data</code> repo on every session, before that cleanup fires. The sync is non-destructive by design: a date that's been pruned locally never overwrites or deletes the remote archive (see the invariant comment in <code>src/sync.rs</code>). Once a day's stats are in <code>vibestats-data</code>, they stay there indefinitely.</p>
+  <p>That means:</p>
+  <ul>
+    <li>You keep Claude Code's privacy default — local transcripts continue to auto-expire as Anthropic intends, and only small JSON aggregates leave your machine.</li>
+    <li>Your usage history survives machine wipes, reinstalls, and any local cleanup.</li>
+    <li>vibestats stores aggregates only — tokens, sessions, minutes, and model names. No prompt or response content is ever synced.</li>
+  </ul>
+
+  <h2>GitHub contributions heatmap</h2>
+  <p>vibestats also captures your GitHub contribution counts — <strong>including private contributions</strong> — so they survive even after you leave an organization. GitHub hides private contributions from logged-out visitors and <em>retroactively removes</em> them from your graph once you lose access to the org, which can make an active developer look inactive to hiring managers. vibestats snapshots the counts into your own <code>vibestats-data</code> repo before that can happen.</p>
+  <ul>
+    <li><strong>Where it runs</strong> — The daily <code>vibestats-data</code> Action fetches your counts via GitHub's GraphQL <code>viewer.contributionsCollection</code> (using the <code>VIBESTATS_GH_TOKEN</code> the installer sets). Running server-side once a day means your contributions refresh even on days you don't use an AI tool, and the GitHub API is called once — not redundantly from every machine.</li>
+    <li><strong>Privacy</strong> — Only daily <em>counts</em> are stored (total, commits, pull requests, issues, reviews) — never repository names, titles, or any other content.</li>
+    <li><strong>Persistence (max-merge)</strong> — Each per-day, per-type count is monotonic: a later fetch can only ever <em>raise</em> a stored value, never lower it. So when GitHub strips private contributions on org departure, the historical numbers already captured remain intact forever.</li>
+    <li><strong>Where it shows</strong> — A green "GitHub" tab in the Activity Heatmap above (with All / Commits / Pull Requests / Issues / Reviews filters), plus a separate green heatmap below the vibestats heatmap in your profile README. The "All" view uses GitHub's authoritative daily total.</li>
+    <li><strong>Backfill</strong> — On its first runs the daily Action walks back to your account-creation year, newest-first, pacing itself against GitHub's GraphQL rate budget (5,000 points/hour) and resuming across days — so even a long history backfills safely with no action from you. Re-run the workflow manually to fill it faster.</li>
+  </ul>
+  <p>Two known limits, both fine for typical use: the per-type <strong>Commits</strong> filter can undercount only if you have more than 100 repositories active in a single year (the <em>total</em> is unaffected — it comes from GitHub's contribution calendar), and the typed streams bucket events by UTC date, so a contribution made near midnight may land on an adjacent day versus your GitHub profile's timezone. The "All" total always matches github.com exactly.</p>
 </Docs>

@@ -62,6 +62,33 @@ def _extract_machine_id_from_path(path: pathlib.Path):
     return None
 
 
+def _extract_harness_from_path(path: pathlib.Path):
+    """Extract harness value from a Hive partition path. Returns str or None."""
+    for part in path.parts:
+        if part.startswith("harness="):
+            return part[len("harness="):]
+    return None
+
+
+def load_github_contributions(root: pathlib.Path) -> dict:
+    """Return per-day GitHub contribution counts from github/contributions.json.
+
+    Reads only the `days` map (date -> {total, commits, prs, issues, reviews}),
+    dropping internal bookkeeping fields. Returns an empty dict if the file is
+    absent or malformed, so the Action never fails when the feature is unused.
+    """
+    path = root / "github" / "contributions.json"
+    if not path.exists():
+        return {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return {}
+    days = data.get("days", {})
+    return days if isinstance(days, dict) else {}
+
+
 def aggregate(root: pathlib.Path, username: str) -> dict:
     """Aggregate all Hive partition files under root/machines/. Returns public data.json dict."""
     purged_machines = load_purged_machines(root)
@@ -77,6 +104,7 @@ def aggregate(root: pathlib.Path, username: str) -> dict:
         "longest_session_minutes": 0,
         "message_count": 0,
         "tool_uses": 0,
+        "harnesses": {},
     })
 
     machines_dir = root / "machines"
@@ -108,12 +136,22 @@ def aggregate(root: pathlib.Path, username: str) -> dict:
                 record.get("longest_session_minutes", 0),
             )
 
+            harness = _extract_harness_from_path(data_file)
+            if harness:
+                h_bucket = days[date_key]["harnesses"].setdefault(
+                    harness, {"input_tokens": 0, "output_tokens": 0, "cache_creation_tokens": 0}
+                )
+                h_bucket["input_tokens"] += record.get("input_tokens", 0)
+                h_bucket["output_tokens"] += record.get("output_tokens", 0)
+                h_bucket["cache_creation_tokens"] += record.get("cache_creation_tokens", 0)
+
     generated_at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     return {
         "generated_at": generated_at,
         "username": username,
         "days": dict(days),
+        "github_contributions": load_github_contributions(root),
     }
 
 

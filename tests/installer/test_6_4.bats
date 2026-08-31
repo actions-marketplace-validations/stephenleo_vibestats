@@ -32,6 +32,31 @@ teardown() {
 }
 
 # ---------------------------------------------------------------------------
+# P1 — Manual-only install: skip hook configuration
+# ---------------------------------------------------------------------------
+@test "[P1] installer: --skip-hook-configuration leaves hook files untouched" {
+  run bash --noprofile --norc -c "
+    source '${INSTALL_SH}'
+    install_gh_if_missing() { :; }
+    check_gh_version() { :; }
+    check_gh_auth() { :; }
+    download_and_install_binary() { :; }
+    detect_install_mode() { INSTALL_MODE=multi-machine; }
+    register_machine() { :; }
+    write_aggregate_workflow() { :; }
+    setup_github_contributions_token() { :; }
+    inject_readme_markers() { :; }
+    run_backfill() { :; }
+    trigger_initial_aggregate() { :; }
+    main --skip-hook-configuration
+  " 2>&1
+
+  [ "$status" -eq 0 ]
+  [ ! -e "${HOME}/.claude/settings.json" ]
+  [[ "$output" == *"Skipping Claude Code and Codex hook configuration."* ]]
+}
+
+# ---------------------------------------------------------------------------
 # P1 — AC #1 (FR8): Stop hook written to ~/.claude/settings.json
 # Assert: hooks.Stop[0].hooks[0].command == "vibestats sync" and async == true
 # ---------------------------------------------------------------------------
@@ -56,7 +81,8 @@ assert len(stop_matchers) >= 1, 'No Stop matchers in settings.json'
 hooks = stop_matchers[0].get('hooks', [])
 assert len(hooks) >= 1, 'No hooks in Stop matcher'
 h = hooks[0]
-assert h.get('command') == 'vibestats sync', f\"Stop command must be 'vibestats sync', got: {h.get('command')}\"
+expected = 'vibestats sync --quiet >/dev/null 2>&1 || true'
+assert h.get('command') == expected, f\"Stop command must be {expected!r}, got: {h.get('command')}\"
 assert h.get('async') == True, f'Stop hook async must be true, got: {h.get(\"async\")}'
 print('Stop hook valid')
 "
@@ -88,7 +114,8 @@ assert len(session_matchers) >= 1, 'No SessionStart matchers in settings.json'
 hooks = session_matchers[0].get('hooks', [])
 assert len(hooks) >= 1, 'No hooks in SessionStart matcher'
 h = hooks[0]
-assert h.get('command') == 'vibestats sync', f\"SessionStart command must be 'vibestats sync', got: {h.get('command')}\"
+expected = 'vibestats sync --quiet >/dev/null 2>&1 || true'
+assert h.get('command') == expected, f\"SessionStart command must be {expected!r}, got: {h.get('command')}\"
 assert 'async' not in h or h.get('async') is not True, 'SessionStart hook must NOT have async=true'
 print('SessionStart hook valid')
 "
@@ -170,6 +197,293 @@ assert h.get('command') == 'echo pre-existing-hook', 'Pre-existing hook command 
 assert 'Stop' in s.get('hooks', {}), 'Stop hook missing after configure_hooks'
 assert 'SessionStart' in s.get('hooks', {}), 'SessionStart hook missing after configure_hooks'
 print('Pre-existing hooks preserved and vibestats hooks added')
+"
+  [ "$status" -eq 0 ]
+}
+
+# ---------------------------------------------------------------------------
+# P1 — configure_hooks migrates a legacy bare `vibestats sync` command to the
+# output-suppressing form (no duplicate hook left behind).
+# ---------------------------------------------------------------------------
+@test "[P1][6.4-UNIT-004F] configure_hooks: migrates legacy 'vibestats sync' Claude hook in place" {
+  mkdir -p "${HOME}/.claude"
+  cat > "${HOME}/.claude/settings.json" <<'JSON'
+{
+  "hooks": {
+    "Stop": [{"hooks": [{"type": "command", "command": "vibestats sync", "async": true}]}],
+    "SessionStart": [{"hooks": [{"type": "command", "command": "vibestats sync"}]}]
+  }
+}
+JSON
+
+  run bash --noprofile --norc -c "
+    source '${INSTALL_SH}'
+    configure_hooks
+    configure_hooks
+  " 2>&1
+
+  [ "$status" -eq 0 ]
+
+  run python3 -c "
+import json
+with open('${HOME}/.claude/settings.json') as f:
+    s = json.load(f)
+expected = 'vibestats sync --quiet >/dev/null 2>&1 || true'
+for hook_type in ('Stop', 'SessionStart'):
+    groups = s['hooks'][hook_type]
+    cmds = [h['command'] for g in groups for h in g.get('hooks', [])]
+    assert cmds == [expected], f'{hook_type} commands must be [{expected!r}], got {cmds}'
+assert s['hooks']['Stop'][0]['hooks'][0].get('async') is True, 'Stop must keep async=true'
+print('Legacy Claude hook migrated')
+"
+  [ "$status" -eq 0 ]
+}
+
+# ---------------------------------------------------------------------------
+# P1 — The configured Claude hook command produces acceptable stdout for Claude
+# Code (empty = valid no-op) whether sync succeeds silently, prints noisy
+# stdout/stderr, or fails with a non-zero exit code.
+# ---------------------------------------------------------------------------
+@test "[P1][6.4-UNIT-004G] configure_hooks: Claude hook stdout is empty for silent/noisy/failing sync" {
+  run bash --noprofile --norc -c "
+    source '${INSTALL_SH}'
+    configure_hooks
+  " 2>&1
+  [ "$status" -eq 0 ]
+
+  command="$(python3 -c "
+import json
+with open('${HOME}/.claude/settings.json') as f:
+    s = json.load(f)
+print(s['hooks']['Stop'][0]['hooks'][0]['command'])
+")"
+
+  fake_bin="${BATS_TMPDIR}/fake-bin"
+  mkdir -p "$fake_bin"
+  cat > "${fake_bin}/vibestats" <<'SH'
+#!/usr/bin/env bash
+case "${VIBESTATS_FAKE_MODE:-silent}" in
+  silent) exit 0 ;;
+  noisy)
+    echo "human-readable sync output"
+    echo "human-readable sync error" >&2
+    exit 0
+    ;;
+  failing)
+    echo "partial sync output"
+    echo "sync failed" >&2
+    exit 42
+    ;;
+esac
+SH
+  chmod +x "${fake_bin}/vibestats"
+
+  for mode in silent noisy failing; do
+    stdout_file="${BATS_TMPDIR}/claude_${mode}.stdout"
+    stderr_file="${BATS_TMPDIR}/claude_${mode}.stderr"
+    env \
+      PATH="${fake_bin}:${PATH}" \
+      VIBESTATS_FAKE_MODE="$mode" \
+      COMMAND="$command" \
+      STDOUT_FILE="$stdout_file" \
+      STDERR_FILE="$stderr_file" \
+      bash --noprofile --norc -c \
+        'bash --noprofile --norc -c "$COMMAND" >"$STDOUT_FILE" 2>"$STDERR_FILE"'
+    # Hook must always exit 0 — a sync failure must not fail the hook.
+    [ "$?" -eq 0 ]
+
+    python3 - "$stdout_file" "$stderr_file" <<'PY'
+from pathlib import Path
+import sys
+stdout = Path(sys.argv[1]).read_bytes()
+stderr = Path(sys.argv[2]).read_bytes()
+assert stdout == b"", stdout  # empty stdout is a valid Claude no-op
+assert stderr == b"", stderr
+PY
+  done
+}
+
+@test "[P1][6.4-UNIT-004B] configure_hooks: configures Codex hooks when ~/.codex exists" {
+  mkdir -p "${HOME}/.codex"
+  cat > "${HOME}/.codex/hooks.json" <<'JSON'
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo keep-me"
+          }
+        ]
+      }
+    ]
+  }
+}
+JSON
+
+  run bash --noprofile --norc -c "
+    source '${INSTALL_SH}'
+    configure_hooks
+  " 2>&1
+
+  [ "$status" -eq 0 ]
+
+  run python3 -c "
+import json
+from pathlib import Path
+hooks = json.loads(Path('${HOME}/.codex/hooks.json').read_text())
+stop = hooks.get('hooks', {}).get('Stop', [])
+session = hooks.get('hooks', {}).get('SessionStart', [])
+stop_commands = [h.get('command') for g in stop for h in g.get('hooks', [])]
+session_commands = [h.get('command') for g in session for h in g.get('hooks', [])]
+assert len(stop_commands) == 1, stop_commands
+assert stop_commands == session_commands
+assert stop_commands[0] == 'vibestats sync --quiet >/dev/null 2>&1 || true'
+assert hooks['hooks']['PostToolUse'][0]['hooks'][0]['command'] == 'echo keep-me'
+config = Path('${HOME}/.codex/config.toml').read_text()
+assert '[features]' in config
+assert 'hooks = true' in config
+assert 'codex_hooks' not in config
+print('Codex hooks valid')
+"
+  [ "$status" -eq 0 ]
+}
+
+@test "[P1][6.4-UNIT-004E] configure_hooks: Codex hooks succeed with empty output" {
+  mkdir -p "${HOME}/.codex"
+  cat > "${HOME}/.codex/hooks.json" <<'JSON'
+{
+  "hooks": {
+    "Stop": [{"hooks": [{"type": "command", "command": "vibestats sync --quiet"}]}],
+    "SessionStart": [{"hooks": [{"type": "command", "command": "vibestats sync"}]}]
+  }
+}
+JSON
+
+  run bash --noprofile --norc -c "
+    source '${INSTALL_SH}'
+    configure_hooks
+    configure_hooks
+  " 2>&1
+  [ "$status" -eq 0 ]
+
+  command="$(python3 - <<'PY'
+import json
+from pathlib import Path
+
+hooks = json.loads((Path.home() / '.codex' / 'hooks.json').read_text())['hooks']
+stop = [h['command'] for g in hooks['Stop'] for h in g.get('hooks', [])]
+session = [h['command'] for g in hooks['SessionStart'] for h in g.get('hooks', [])]
+assert len(stop) == 1, stop
+assert len(session) == 1, session
+assert stop[0] == session[0]
+assert '--harness claude' not in stop[0]
+assert '--harness codex' not in stop[0]
+print(stop[0])
+PY
+)"
+
+  fake_bin="${BATS_TMPDIR}/fake-bin"
+  mkdir -p "$fake_bin"
+  cat > "${fake_bin}/vibestats" <<'SH'
+#!/usr/bin/env bash
+case "${VIBESTATS_FAKE_MODE:-silent}" in
+  silent)
+    exit 0
+    ;;
+  noisy)
+    echo "human-readable sync output"
+    echo "human-readable sync error" >&2
+    exit 0
+    ;;
+  failing)
+    echo "partial sync output"
+    echo "sync failed" >&2
+    exit 42
+    ;;
+esac
+SH
+  chmod +x "${fake_bin}/vibestats"
+
+  for mode in silent noisy failing; do
+    stdout_file="${BATS_TMPDIR}/${mode}.stdout"
+    stderr_file="${BATS_TMPDIR}/${mode}.stderr"
+    env \
+      PATH="${fake_bin}:${PATH}" \
+      VIBESTATS_FAKE_MODE="$mode" \
+      COMMAND="$command" \
+      STDOUT_FILE="$stdout_file" \
+      STDERR_FILE="$stderr_file" \
+      bash --noprofile --norc -c \
+        'bash --noprofile --norc -c "$COMMAND" >"$STDOUT_FILE" 2>"$STDERR_FILE"'
+    [ "$?" -eq 0 ]
+
+    python3 - "$stdout_file" "$stderr_file" <<'PY'
+from pathlib import Path
+import sys
+
+stdout = Path(sys.argv[1]).read_bytes()
+stderr = Path(sys.argv[2]).read_bytes()
+assert stdout == b"", stdout
+assert stderr == b"", stderr
+PY
+  done
+}
+
+@test "[P1][6.4-UNIT-004C] configure_hooks: migrates legacy Codex flag and ignores hooks outside features" {
+  mkdir -p "${HOME}/.codex"
+  cat > "${HOME}/.codex/config.toml" <<'TOML'
+codex_hooks = false
+
+[unrelated]
+hooks = false
+codex_hooks = true
+
+[features]
+other_feature = true
+TOML
+
+  run bash --noprofile --norc -c "
+    source '${INSTALL_SH}'
+    configure_hooks
+  " 2>&1
+
+  [ "$status" -eq 0 ]
+
+  run python3 -c "
+from pathlib import Path
+config = Path('${HOME}/.codex/config.toml').read_text()
+assert 'codex_hooks' not in config
+assert '[unrelated]\nhooks = false' in config
+assert '[features]\nother_feature = true\nhooks = true' in config
+print('Legacy Codex flag migrated')
+"
+  [ "$status" -eq 0 ]
+}
+
+@test "[P1][6.4-UNIT-004D] configure_hooks: preserves user-managed Codex hooks value" {
+  mkdir -p "${HOME}/.codex"
+  cat > "${HOME}/.codex/config.toml" <<'TOML'
+[features]
+codex_hooks = true
+hooks = false
+TOML
+
+  run bash --noprofile --norc -c "
+    source '${INSTALL_SH}'
+    configure_hooks
+  " 2>&1
+
+  [ "$status" -eq 0 ]
+
+  run python3 -c "
+from pathlib import Path
+config = Path('${HOME}/.codex/config.toml').read_text()
+assert 'codex_hooks' not in config
+assert config.count('hooks = false') == 1
+assert 'hooks = true' not in config
+print('User-managed Codex hooks value preserved')
 "
   [ "$status" -eq 0 ]
 }

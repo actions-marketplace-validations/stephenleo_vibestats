@@ -1,25 +1,33 @@
-use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
-use std::io::{BufRead, BufReader};
+//! Claude Code harness: parses `~/.claude/projects/**/*.jsonl` session files.
 
-/// Per-day aggregated session activity.
-#[derive(Debug, Default, Serialize, Deserialize)]
-pub struct DailyActivity {
-    pub sessions: u32,
-    pub active_minutes: u32,
-    pub input_tokens: u64,
-    pub output_tokens: u64,
-    pub cache_read_tokens: u64,
-    pub cache_creation_tokens: u64,
-    /// Maps model name → total output tokens attributed to that model on this day.
-    /// BTreeMap ensures deterministic serialization order (alphabetical keys).
-    pub models: BTreeMap<String, u64>,
-    pub longest_session_minutes: u32,
-    pub message_count: u32,
-    pub tool_uses: u32,
+use crate::harnesses::{DailyActivity, Harness};
+use serde::Deserialize;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+
+pub struct Claude;
+
+impl Harness for Claude {
+    fn id(&self) -> &'static str {
+        "claude"
+    }
+
+    fn display_name(&self) -> &'static str {
+        "Claude Code"
+    }
+
+    fn is_installed(&self) -> bool {
+        claude_projects_dir().is_some_and(|p| p.is_dir())
+    }
+
+    fn parse_date_range(&self, start: &str, end: &str) -> HashMap<String, DailyActivity> {
+        parse_date_range(start, end)
+    }
 }
 
-/// Token usage from an assistant message's `usage` object.
+// ── Private serde types — moved verbatim from src/jsonl_parser.rs ───────────
+
 #[derive(Debug, Default, Deserialize)]
 struct MessageUsage {
     #[serde(default)]
@@ -32,67 +40,61 @@ struct MessageUsage {
     cache_creation_tokens: Option<u64>,
 }
 
-/// A single content block inside an assistant message.
 #[derive(Debug, Default, Deserialize)]
 struct ContentBlock {
     #[serde(rename = "type", default)]
     block_type: Option<String>,
 }
 
-/// The `message` field on an assistant JSONL entry.
 #[derive(Debug, Default, Deserialize)]
 struct AssistantMessage {
     #[serde(default)]
     model: Option<String>,
+    #[serde(default)]
+    id: Option<String>,
     #[serde(default)]
     usage: Option<MessageUsage>,
     #[serde(default)]
     content: Option<Vec<ContentBlock>>,
 }
 
-/// Internal struct for deserializing individual JSONL lines.
-/// All fields are optional and default to `None` so that unknown
-/// or missing fields are silently tolerated (NFR14).
 #[derive(Debug, Default, Deserialize)]
 struct ClaudeEntry {
-    /// Entry type: "assistant", "user", "system", "attachment", etc.
     #[serde(rename = "type", default)]
     entry_type: Option<String>,
-
-    /// Entry subtype — "turn_duration" for the session summary entry.
     #[serde(default)]
     subtype: Option<String>,
-
-    /// ISO 8601 UTC timestamp with milliseconds: "2026-04-01T15:03:39.992Z"
     #[serde(default)]
     timestamp: Option<String>,
-
-    /// Session duration in milliseconds — only present on type=system, subtype=turn_duration.
-    /// JSON field name is "durationMs" (camelCase).
     #[serde(rename = "durationMs", default)]
     duration_ms: Option<u64>,
-
-    /// Assistant message object — only present on type=assistant entries.
     #[serde(default)]
     message: Option<AssistantMessage>,
-
-    /// Total message count for the session — present on type=system, subtype=turn_duration.
-    /// JSON field name is "messageCount" (camelCase).
     #[serde(rename = "messageCount", default)]
     message_count: Option<u32>,
+    #[serde(rename = "requestId", default)]
+    request_id: Option<String>,
 }
 
-/// Return the path to `~/.claude/projects` using `HOME` env var.
-/// Returns `None` if `HOME` is not set.
-fn claude_projects_dir() -> Option<std::path::PathBuf> {
-    std::env::var("HOME")
-        .ok()
-        .map(|h| std::path::PathBuf::from(h).join(".claude").join("projects"))
+// ── Private helpers — bodies moved verbatim from src/jsonl_parser.rs ────────
+
+fn claude_projects_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var("USERPROFILE")
+            .ok()
+            .map(|h| PathBuf::from(h).join(".claude").join("projects"))
+    }
+
+    #[cfg(not(windows))]
+    {
+        std::env::var("HOME")
+            .ok()
+            .map(|h| PathBuf::from(h).join(".claude").join("projects"))
+    }
 }
 
-/// Recursively collect all `*.jsonl` files under `dir` into `acc`.
-/// Unreadable directories are skipped silently (NFR10).
-fn collect_jsonl_files(dir: &std::path::Path, acc: &mut Vec<std::path::PathBuf>) {
+fn collect_jsonl_files(dir: &Path, acc: &mut Vec<PathBuf>) {
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
         Err(_) => return, // unreadable directory — skip silently
@@ -107,17 +109,30 @@ fn collect_jsonl_files(dir: &std::path::Path, acc: &mut Vec<std::path::PathBuf>)
     }
 }
 
-/// Parse a single JSONL file (one session) and accumulate its activity
-/// into `result` if its date falls within `[start, end]` (inclusive).
-///
-/// - Unreadable files are skipped silently.
-/// - Malformed JSON lines are skipped silently (NFR14).
-/// - One file = one session (+1 to `sessions`).
+fn earliest_timestamp(path: &Path) -> Option<String> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut earliest: Option<String> = None;
+    for line in BufReader::new(file).lines().map_while(Result::ok) {
+        let entry: ClaudeEntry = match serde_json::from_str(&line) {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        let Some(ts) = entry.timestamp else {
+            continue;
+        };
+        if earliest.as_ref().is_none_or(|prev| ts < *prev) {
+            earliest = Some(ts);
+        }
+    }
+    earliest
+}
+
 fn parse_file(
-    path: &std::path::Path,
+    path: &Path,
     start: &str,
     end: &str,
     result: &mut HashMap<String, DailyActivity>,
+    processed_hashes: &mut HashSet<String>,
 ) {
     let file = match std::fs::File::open(path) {
         Ok(f) => f,
@@ -153,15 +168,27 @@ fn parse_file(
         if entry.entry_type.as_deref() == Some("assistant") {
             if let Some(msg) = &entry.message {
                 if let Some(usage) = &msg.usage {
-                    input_tokens += usage.input_tokens.unwrap_or(0);
-                    let out = usage.output_tokens.unwrap_or(0);
-                    output_tokens += out;
-                    cache_read_tokens += usage.cache_read_tokens.unwrap_or(0);
-                    cache_creation_tokens += usage.cache_creation_tokens.unwrap_or(0);
+                    if let (Some(input), Some(out)) = (usage.input_tokens, usage.output_tokens) {
+                        let is_duplicate = if let (Some(message_id), Some(request_id)) =
+                            (&msg.id, &entry.request_id)
+                        {
+                            let unique_hash = format!("{message_id}:{request_id}");
+                            !processed_hashes.insert(unique_hash)
+                        } else {
+                            false
+                        };
 
-                    // Tally output tokens per model.
-                    if let Some(model) = &msg.model {
-                        *session_models.entry(model.clone()).or_insert(0) += out;
+                        if !is_duplicate {
+                            input_tokens += input;
+                            output_tokens += out;
+                            cache_read_tokens += usage.cache_read_tokens.unwrap_or(0);
+                            cache_creation_tokens += usage.cache_creation_tokens.unwrap_or(0);
+
+                            // Tally output tokens per model.
+                            if let Some(model) = &msg.model {
+                                *session_models.entry(model.clone()).or_insert(0) += out;
+                            }
+                        }
                     }
                 }
 
@@ -213,11 +240,7 @@ fn parse_file(
     }
 }
 
-/// Walk `~/.claude/projects/**/*.jsonl` and aggregate per-day session activity
-/// for dates in `[start, end]` inclusive (YYYY-MM-DD strings).
-///
-/// Returns an empty map if the directory is missing or unreadable.
-pub fn parse_date_range(start: &str, end: &str) -> HashMap<String, DailyActivity> {
+fn parse_date_range(start: &str, end: &str) -> HashMap<String, DailyActivity> {
     let mut result: HashMap<String, DailyActivity> = HashMap::new();
 
     let projects_dir = match claude_projects_dir() {
@@ -225,15 +248,29 @@ pub fn parse_date_range(start: &str, end: &str) -> HashMap<String, DailyActivity
         None => return result,
     };
 
-    let mut jsonl_files: Vec<std::path::PathBuf> = Vec::new();
+    let mut jsonl_files: Vec<PathBuf> = Vec::new();
     collect_jsonl_files(&projects_dir, &mut jsonl_files);
+    jsonl_files.sort_by(|a, b| {
+        let a_ts = earliest_timestamp(a);
+        let b_ts = earliest_timestamp(b);
+        match (a_ts, b_ts) {
+            (Some(a_ts), Some(b_ts)) => a_ts.cmp(&b_ts),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => std::cmp::Ordering::Equal,
+        }
+        .then_with(|| a.to_string_lossy().cmp(&b.to_string_lossy()))
+    });
 
+    let mut processed_hashes: HashSet<String> = HashSet::new();
     for path in &jsonl_files {
-        parse_file(path, start, end, &mut result);
+        parse_file(path, start, end, &mut result, &mut processed_hashes);
     }
 
     result
 }
+
+// ── Tests — moved verbatim from src/jsonl_parser.rs ─────────────────────────
 
 #[cfg(test)]
 mod tests {
@@ -263,6 +300,28 @@ mod tests {
         path
     }
 
+    fn parse_test_file(
+        path: &std::path::Path,
+        start: &str,
+        end: &str,
+        result: &mut HashMap<String, DailyActivity>,
+    ) {
+        let mut processed_hashes = HashSet::new();
+        parse_file(path, start, end, result, &mut processed_hashes);
+    }
+
+    fn parse_test_files(
+        paths: &[std::path::PathBuf],
+        start: &str,
+        end: &str,
+        result: &mut HashMap<String, DailyActivity>,
+    ) {
+        let mut processed_hashes = HashSet::new();
+        for path in paths {
+            parse_file(path, start, end, result, &mut processed_hashes);
+        }
+    }
+
     // Minimal valid JSONL session: one assistant entry with timestamp,
     // one system/turn_duration entry with durationMs.
     const SAMPLE_VALID: &[&str] = &[
@@ -274,7 +333,7 @@ mod tests {
     fn valid_file_within_range_accumulates() {
         let path = write_temp_jsonl(SAMPLE_VALID);
         let mut result = HashMap::new();
-        parse_file(&path, "2026-04-10", "2026-04-10", &mut result);
+        parse_test_file(&path, "2026-04-10", "2026-04-10", &mut result);
         let _ = std::fs::remove_file(&path);
         let day = result.get("2026-04-10").expect("date must be present");
         assert_eq!(day.sessions, 1);
@@ -285,7 +344,7 @@ mod tests {
     fn file_outside_range_not_included() {
         let path = write_temp_jsonl(SAMPLE_VALID);
         let mut result = HashMap::new();
-        parse_file(&path, "2026-04-11", "2026-04-11", &mut result);
+        parse_test_file(&path, "2026-04-11", "2026-04-11", &mut result);
         let _ = std::fs::remove_file(&path);
         assert!(result.is_empty());
     }
@@ -298,7 +357,7 @@ mod tests {
         ];
         let path = write_temp_jsonl(lines);
         let mut result = HashMap::new();
-        parse_file(&path, "2026-04-10", "2026-04-10", &mut result);
+        parse_test_file(&path, "2026-04-10", "2026-04-10", &mut result);
         let _ = std::fs::remove_file(&path);
         let day = result.get("2026-04-10").expect("date must be present");
         assert_eq!(day.sessions, 1);
@@ -313,7 +372,7 @@ mod tests {
         ];
         let path = write_temp_jsonl(lines);
         let mut result = HashMap::new();
-        parse_file(&path, "2026-04-10", "2026-04-10", &mut result);
+        parse_test_file(&path, "2026-04-10", "2026-04-10", &mut result);
         let _ = std::fs::remove_file(&path);
         let day = result
             .get("2026-04-10")
@@ -326,7 +385,7 @@ mod tests {
     fn empty_file_returns_no_entry() {
         let path = write_temp_jsonl(&[]);
         let mut result = HashMap::new();
-        parse_file(&path, "2026-04-10", "2026-04-10", &mut result);
+        parse_test_file(&path, "2026-04-10", "2026-04-10", &mut result);
         let _ = std::fs::remove_file(&path);
         assert!(result.is_empty());
     }
@@ -336,8 +395,12 @@ mod tests {
         let path1 = write_temp_jsonl(SAMPLE_VALID);
         let path2 = write_temp_jsonl(SAMPLE_VALID);
         let mut result = HashMap::new();
-        parse_file(&path1, "2026-04-10", "2026-04-10", &mut result);
-        parse_file(&path2, "2026-04-10", "2026-04-10", &mut result);
+        parse_test_files(
+            &[path1.clone(), path2.clone()],
+            "2026-04-10",
+            "2026-04-10",
+            &mut result,
+        );
         let _ = std::fs::remove_file(&path1);
         let _ = std::fs::remove_file(&path2);
         let day = result.get("2026-04-10").expect("date present");
@@ -353,7 +416,7 @@ mod tests {
         ];
         let path = write_temp_jsonl(lines);
         let mut result = HashMap::new();
-        parse_file(&path, "2026-04-10", "2026-04-10", &mut result);
+        parse_test_file(&path, "2026-04-10", "2026-04-10", &mut result);
         let _ = std::fs::remove_file(&path);
         let day = result.get("2026-04-10").expect("date present");
         assert_eq!(day.sessions, 1);
@@ -368,7 +431,7 @@ mod tests {
         ];
         let path = write_temp_jsonl(lines);
         let mut result = HashMap::new();
-        parse_file(&path, "2026-04-10", "2026-04-10", &mut result);
+        parse_test_file(&path, "2026-04-10", "2026-04-10", &mut result);
         let _ = std::fs::remove_file(&path);
         let day = result.get("2026-04-10").expect("date present");
         assert_eq!(day.sessions, 1);
@@ -379,7 +442,10 @@ mod tests {
         assert_eq!(day.cache_creation_tokens, 10);
         assert_eq!(day.message_count, 4);
         assert_eq!(day.tool_uses, 1);
-        assert_eq!(day.models.get("claude-sonnet-4-5").copied().unwrap_or(0), 50);
+        assert_eq!(
+            day.models.get("claude-sonnet-4-5").copied().unwrap_or(0),
+            50
+        );
     }
 
     #[test]
@@ -391,7 +457,7 @@ mod tests {
         ];
         let path = write_temp_jsonl(lines);
         let mut result = HashMap::new();
-        parse_file(&path, "2026-04-10", "2026-04-10", &mut result);
+        parse_test_file(&path, "2026-04-10", "2026-04-10", &mut result);
         let _ = std::fs::remove_file(&path);
         let day = result.get("2026-04-10").expect("date present");
         assert_eq!(day.sessions, 1);
@@ -416,8 +482,12 @@ mod tests {
         let p1 = write_temp_jsonl(long_session);
         let p2 = write_temp_jsonl(short_session);
         let mut result = HashMap::new();
-        parse_file(&p1, "2026-04-10", "2026-04-10", &mut result);
-        parse_file(&p2, "2026-04-10", "2026-04-10", &mut result);
+        parse_test_files(
+            &[p1.clone(), p2.clone()],
+            "2026-04-10",
+            "2026-04-10",
+            &mut result,
+        );
         let _ = std::fs::remove_file(&p1);
         let _ = std::fs::remove_file(&p2);
         let day = result.get("2026-04-10").expect("date present");
@@ -430,17 +500,166 @@ mod tests {
     fn models_accumulated_across_multiple_assistant_entries() {
         // Two assistant entries with different models in one session.
         let lines = &[
-            r#"{"type":"assistant","timestamp":"2026-04-10T14:00:00.000Z","uuid":"a","message":{"model":"claude-sonnet-4-5","usage":{"output_tokens":30},"content":[]}}"#,
-            r#"{"type":"assistant","timestamp":"2026-04-10T14:01:00.000Z","uuid":"b","message":{"model":"claude-opus-4","usage":{"output_tokens":70},"content":[]}}"#,
+            r#"{"type":"assistant","timestamp":"2026-04-10T14:00:00.000Z","uuid":"a","message":{"model":"claude-sonnet-4-5","usage":{"input_tokens":10,"output_tokens":30},"content":[]}}"#,
+            r#"{"type":"assistant","timestamp":"2026-04-10T14:01:00.000Z","uuid":"b","message":{"model":"claude-opus-4","usage":{"input_tokens":20,"output_tokens":70},"content":[]}}"#,
             r#"{"type":"system","subtype":"turn_duration","durationMs":60000,"uuid":"c","timestamp":"2026-04-10T14:02:00.000Z"}"#,
         ];
         let path = write_temp_jsonl(lines);
         let mut result = HashMap::new();
-        parse_file(&path, "2026-04-10", "2026-04-10", &mut result);
+        parse_test_file(&path, "2026-04-10", "2026-04-10", &mut result);
         let _ = std::fs::remove_file(&path);
         let day = result.get("2026-04-10").expect("date present");
-        assert_eq!(day.models.get("claude-sonnet-4-5").copied().unwrap_or(0), 30);
+        assert_eq!(
+            day.models.get("claude-sonnet-4-5").copied().unwrap_or(0),
+            30
+        );
         assert_eq!(day.models.get("claude-opus-4").copied().unwrap_or(0), 70);
+        assert_eq!(day.input_tokens, 30);
         assert_eq!(day.output_tokens, 100);
+    }
+
+    #[test]
+    fn duplicate_message_id_request_id_counted_once() {
+        let session_a = &[
+            r#"{"type":"assistant","timestamp":"2026-04-10T14:00:00.000Z","requestId":"req-1","message":{"id":"msg-1","model":"claude-sonnet-4-5","usage":{"input_tokens":100,"output_tokens":50}}}"#,
+            r#"{"type":"system","subtype":"turn_duration","durationMs":60000,"timestamp":"2026-04-10T14:01:00.000Z"}"#,
+        ];
+        let session_b = &[
+            r#"{"type":"assistant","timestamp":"2026-04-10T15:00:00.000Z","requestId":"req-1","message":{"id":"msg-1","model":"claude-sonnet-4-5","usage":{"input_tokens":100,"output_tokens":50}}}"#,
+            r#"{"type":"system","subtype":"turn_duration","durationMs":60000,"timestamp":"2026-04-10T15:01:00.000Z"}"#,
+        ];
+        let p1 = write_temp_jsonl(session_a);
+        let p2 = write_temp_jsonl(session_b);
+        let mut result = HashMap::new();
+        parse_test_files(
+            &[p1.clone(), p2.clone()],
+            "2026-04-10",
+            "2026-04-10",
+            &mut result,
+        );
+        let _ = std::fs::remove_file(&p1);
+        let _ = std::fs::remove_file(&p2);
+        let day = result.get("2026-04-10").expect("date present");
+        assert_eq!(day.sessions, 2);
+        assert_eq!(day.input_tokens, 100);
+        assert_eq!(day.output_tokens, 50);
+    }
+
+    #[test]
+    fn usage_without_input_or_output_tokens_is_ignored() {
+        let lines = &[
+            r#"{"type":"assistant","timestamp":"2026-04-10T14:00:00.000Z","message":{"model":"claude-sonnet-4-5","usage":{"output_tokens":50},"content":[{"type":"tool_use"}]}}"#,
+            r#"{"type":"system","subtype":"turn_duration","durationMs":60000,"timestamp":"2026-04-10T14:01:00.000Z"}"#,
+        ];
+        let path = write_temp_jsonl(lines);
+        let mut result = HashMap::new();
+        parse_test_file(&path, "2026-04-10", "2026-04-10", &mut result);
+        let _ = std::fs::remove_file(&path);
+        let day = result.get("2026-04-10").expect("date present");
+        assert_eq!(day.input_tokens, 0);
+        assert_eq!(day.output_tokens, 0);
+        assert_eq!(day.tool_uses, 1);
+    }
+
+    // ── claude_projects_dir() resolution ────────────────────────────────────
+
+    /// Combined test for claude_projects_dir() resolution.
+    /// Env-var mutations are process-global, so both Windows and Unix branches
+    /// are exercised serially inside one test to avoid races.
+    #[test]
+    fn claude_projects_dir_resolves_under_profile_or_home() {
+        #[cfg(windows)]
+        {
+            let saved = std::env::var("USERPROFILE").ok();
+
+            unsafe {
+                std::env::set_var("USERPROFILE", r"C:\Users\TestUser");
+            }
+
+            let dir = claude_projects_dir();
+            assert!(
+                dir.is_some(),
+                "claude_projects_dir should return Some when USERPROFILE is set"
+            );
+
+            let path = dir.unwrap();
+            assert_eq!(
+                path.file_name(),
+                Some(std::ffi::OsStr::new("projects")),
+                "final component must be 'projects'"
+            );
+            assert_eq!(
+                path.parent().and_then(|p| p.file_name()),
+                Some(std::ffi::OsStr::new(".claude")),
+                "parent component must be '.claude'"
+            );
+            assert!(
+                path.to_string_lossy().contains(r"C:\Users\TestUser"),
+                "path must contain USERPROFILE"
+            );
+
+            unsafe {
+                std::env::remove_var("USERPROFILE");
+            }
+
+            let dir = claude_projects_dir();
+            assert!(
+                dir.is_none(),
+                "claude_projects_dir should return None when USERPROFILE is unset"
+            );
+
+            if let Some(value) = saved {
+                unsafe {
+                    std::env::set_var("USERPROFILE", value);
+                }
+            }
+        }
+
+        #[cfg(not(windows))]
+        {
+            let saved = std::env::var("HOME").ok();
+
+            unsafe {
+                std::env::set_var("HOME", "/home/testuser");
+            }
+
+            let dir = claude_projects_dir();
+            assert!(
+                dir.is_some(),
+                "claude_projects_dir should return Some when HOME is set"
+            );
+
+            let path = dir.unwrap();
+            assert_eq!(
+                path.file_name(),
+                Some(std::ffi::OsStr::new("projects")),
+                "final component must be 'projects'"
+            );
+            assert_eq!(
+                path.parent().and_then(|p| p.file_name()),
+                Some(std::ffi::OsStr::new(".claude")),
+                "parent component must be '.claude'"
+            );
+            assert!(
+                path.to_string_lossy().contains("/home/testuser"),
+                "path must contain HOME"
+            );
+
+            unsafe {
+                std::env::remove_var("HOME");
+            }
+
+            let dir = claude_projects_dir();
+            assert!(
+                dir.is_none(),
+                "claude_projects_dir should return None when HOME is unset"
+            );
+
+            if let Some(value) = saved {
+                unsafe {
+                    std::env::set_var("HOME", value);
+                }
+            }
+        }
     }
 }

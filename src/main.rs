@@ -2,18 +2,35 @@ mod checkpoint;
 mod commands;
 mod config;
 mod github_api;
+mod harnesses;
 mod hooks;
-mod jsonl_parser;
 mod logger;
+mod paths;
 mod sync;
 
 use clap::{Parser, Subcommand};
+
+fn harness_arg_parser() -> clap::builder::PossibleValuesParser {
+    let mut values: Vec<&'static str> = vec!["all"];
+    for id in harnesses::ids() {
+        values.push(id);
+    }
+    clap::builder::PossibleValuesParser::new(values)
+}
+
+fn parse_harness_selection(value: &str) -> Option<&'static dyn harnesses::Harness> {
+    if value == "all" {
+        None
+    } else {
+        harnesses::by_id(value)
+    }
+}
 
 #[derive(Parser)]
 #[command(
     name = "vibestats",
     version,
-    about = "Track your Claude Code session activity"
+    about = "Track your Claude Code and Codex session activity"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -27,6 +44,16 @@ enum Commands {
         /// Run a full historical backfill
         #[arg(long)]
         backfill: bool,
+        /// Which harness to sync. Defaults to all supported harnesses.
+        #[arg(
+            long,
+            value_parser = harness_arg_parser(),
+            default_value = "all"
+        )]
+        harness: String,
+        /// Suppress human-readable output for hook execution
+        #[arg(long, hide = true)]
+        quiet: bool,
     },
     /// Show current sync status and last sync time
     Status,
@@ -39,7 +66,7 @@ enum Commands {
     Auth,
     /// Uninstall vibestats
     Uninstall,
-    /// Run the SessionStart hook (called by Claude Code at session start)
+    /// Run the SessionStart hook
     SessionStart,
 }
 
@@ -60,7 +87,15 @@ enum MachinesSubcommand {
 fn main() {
     let cli = Cli::parse();
     match cli.command {
-        Commands::Sync { backfill } => commands::sync::run(backfill),
+        Commands::Sync {
+            backfill,
+            harness,
+            quiet,
+        } => {
+            if !commands::sync::run(backfill, parse_harness_selection(&harness), quiet) {
+                std::process::exit(1);
+            }
+        }
         Commands::Status => commands::status::run(),
         Commands::Machines { subcommand } => match subcommand {
             MachinesSubcommand::List => commands::machines::list(),

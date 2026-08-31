@@ -13,6 +13,13 @@ set -euo pipefail
 # ---------------------------------------------------------------------------
 _CLEANUP_TMPDIR=""
 
+# Skips the binary-download step when set to 1 (e.g. when the user already
+# has vibestats on their PATH via `cargo install vibestats`). Set by the
+# --skip-binary flag in main(). The setup steps (data repo, hooks, etc)
+# still run.
+SKIP_BINARY=0
+SKIP_HOOK_CONFIGURATION=0
+
 cleanup() {
   if [ -n "$_CLEANUP_TMPDIR" ]; then
     rm -rf "$_CLEANUP_TMPDIR"
@@ -235,7 +242,7 @@ create_vibestats_data_repo() {
 generate_aggregate_workflow_content() {
   cat <<'WORKFLOW'
 # aggregate.yml — Copy this file to your vibestats-data/.github/workflows/ directory.
-# It runs the vibestats community action daily to aggregate your Claude Code session data
+# It runs the vibestats community action daily to aggregate your AI coding session data
 # and update your GitHub profile heatmap automatically.
 name: Aggregate vibestats data
 
@@ -247,10 +254,13 @@ on:
 jobs:
   aggregate:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write   # lets the action commit the GitHub contributions snapshot back to vibestats-data
     steps:
-      - uses: stephenleo/vibestats@v1
+      - uses: stephenleo/vibestats@v2
         with:
           token: ${{ secrets.VIBESTATS_TOKEN }}
+          github-token: ${{ secrets.VIBESTATS_GH_TOKEN }}
           profile-repo: ${{ github.repository_owner }}/${{ github.repository_owner }}
 WORKFLOW
 }
@@ -275,17 +285,32 @@ write_aggregate_workflow() {
   echo "Workflow content:"
   printf '%s\n' "$WORKFLOW_CONTENT"
 
-  _gh api "repos/${GITHUB_USER}/vibestats-data/contents/.github/workflows/aggregate.yml" \
-    --method PUT \
-    --field message="Add vibestats aggregate workflow" \
-    --field "content=${CONTENT}" \
-    || { echo "Error: Failed to write aggregate.yml to vibestats-data." >&2; exit 1; }
+  # Fetch the existing file SHA (if any) so the PUT UPDATES rather than failing
+  # with 422 on re-install. This keeps existing users' workflow template current
+  # — e.g. picking up github-token + contents:write for the contributions feature.
+  EXISTING_SHA=$(_gh api "repos/${GITHUB_USER}/vibestats-data/contents/.github/workflows/aggregate.yml" --jq '.sha' 2>/dev/null || true)
+  if [ -n "${EXISTING_SHA}" ]; then
+    _gh api "repos/${GITHUB_USER}/vibestats-data/contents/.github/workflows/aggregate.yml" \
+      --method PUT \
+      --field message="Update vibestats aggregate workflow" \
+      --field "content=${CONTENT}" \
+      --field "sha=${EXISTING_SHA}" \
+      || { echo "Error: Failed to update aggregate.yml in vibestats-data." >&2; exit 1; }
+  else
+    _gh api "repos/${GITHUB_USER}/vibestats-data/contents/.github/workflows/aggregate.yml" \
+      --method PUT \
+      --field message="Add vibestats aggregate workflow" \
+      --field "content=${CONTENT}" \
+      || { echo "Error: Failed to write aggregate.yml to vibestats-data." >&2; exit 1; }
+  fi
 
   echo "Workflow written: vibestats-data/.github/workflows/aggregate.yml"
 }
 
 # ---------------------------------------------------------------------------
-# Step 10: Generate and set VIBESTATS_TOKEN Actions secret (AC #3, FR10, NFR7)
+# Step 10: Set the VIBESTATS_TOKEN Actions secret (AC #3, FR10, NFR7)
+# Defaults to the gh OAuth token (as VIBESTATS_GH_TOKEN does); optionally accepts a
+# user-provided fine-grained PAT scoped to just the profile repo (see prompt below).
 # SECURITY: VIBESTATS_TOKEN is NEVER written to disk or echoed to stdout.
 # Requires: GITHUB_USER exported by detect_install_mode (auto-detected if not set)
 # ---------------------------------------------------------------------------
@@ -299,24 +324,68 @@ setup_vibestats_token() {
 
   echo "Setting up VIBESTATS_TOKEN Actions secret..."
 
-  # Attempt to generate a fine-grained PAT and pipe directly to gh secret set.
-  # The token value is never stored in a variable that could be written to disk.
-  if _gh api /user/personal_access_tokens \
-      --method POST \
-      --field name="vibestats-$(date +%Y)" \
-      --field expiration="never" \
-      --field repositories='["'"${GITHUB_USER}"'"]' \
-      --field permissions='{"contents":"write"}' \
-      --jq '.token' \
-      | _gh secret set VIBESTATS_TOKEN --repo "${GITHUB_USER}/vibestats-data"; then
-    echo "VIBESTATS_TOKEN secret set successfully."
+  # Opt-in: a narrower fine-grained PAT (Contents write on your profile repo only).
+  # GitHub has no API to auto-create a repo-scoped token, so we deep-link the user to
+  # a prefilled PAT page and read the pasted token back. install.sh normally runs as
+  # `curl | bash` (stdin is the pipe), so we only prompt when stdout is a terminal and
+  # read the answer from /dev/tty. CI / non-interactive installs (stdout not a tty)
+  # skip the prompt and fall through to the gh auth token default rather than hanging.
+  if [ -t 1 ] && [ -r /dev/tty ]; then
+    printf 'Use a narrower fine-grained token (Contents write on %s/%s only)? [y/N] ' "${GITHUB_USER}" "${GITHUB_USER}"
+    read -r _use_pat < /dev/tty || _use_pat=""
+    if [ "${_use_pat}" = "y" ] || [ "${_use_pat}" = "Y" ]; then
+      echo "  1. Open: https://github.com/settings/personal-access-tokens/new?name=vibestats&target_name=${GITHUB_USER}&expires_in=none&contents=write"
+      echo "  2. Under 'Repository access' pick 'Only select repositories' and choose ${GITHUB_USER}/${GITHUB_USER}."
+      echo "  3. Generate the token, then paste it here (input hidden)."
+      printf '  Token: '
+      read -rs _pat < /dev/tty || _pat=""
+      echo
+      if [ -n "${_pat}" ]; then
+        # Pipe via printf so the value never lands in a file; then drop the variable.
+        printf '%s' "${_pat}" \
+          | _gh secret set VIBESTATS_TOKEN --repo "${GITHUB_USER}/vibestats-data" \
+          || { echo "Error: Failed to set VIBESTATS_TOKEN secret." >&2; exit 1; }
+        unset _pat
+        echo "VIBESTATS_TOKEN secret set from your fine-grained PAT."
+        return
+      fi
+      echo "No token entered; using your gh auth token instead."
+    fi
+  fi
+
+  # Default: the gh OAuth token, same as VIBESTATS_GH_TOKEN. Piped directly so the
+  # value never lands in a variable that could be written to disk.
+  _gh auth token \
+    | _gh secret set VIBESTATS_TOKEN --repo "${GITHUB_USER}/vibestats-data" \
+    || { echo "Error: Failed to set VIBESTATS_TOKEN secret." >&2; exit 1; }
+  echo "VIBESTATS_TOKEN secret set."
+}
+
+# ---------------------------------------------------------------------------
+# Set VIBESTATS_GH_TOKEN — used by the daily Action to fetch your GitHub
+# contribution counts (including private ones) via GraphQL
+# viewer.contributionsCollection. The fine-grained VIBESTATS_TOKEN can't query
+# that endpoint, so we use the gh OAuth token (its `repo` scope + your SSO
+# authorization return your own private counts).
+#
+# Idempotent and run on EVERY install path (first-install AND multi-machine) so
+# existing users picking up the contributions feature get the secret on re-run.
+# Optional: the heatmap is simply skipped if this fails.
+# Requires: GITHUB_USER exported by detect_install_mode.
+# ---------------------------------------------------------------------------
+setup_github_contributions_token() {
+  if [ -z "${GITHUB_USER:-}" ]; then
+    USER_JSON=$(_gh api /user)
+    GITHUB_USER=$(echo "$USER_JSON" | python3 -c "import sys, json; print(json.load(sys.stdin)['login'])")
+    export GITHUB_USER
+  fi
+
+  echo "Setting up VIBESTATS_GH_TOKEN Actions secret (GitHub contributions heatmap)..."
+  if _gh auth token \
+      | _gh secret set VIBESTATS_GH_TOKEN --repo "${GITHUB_USER}/vibestats-data"; then
+    echo "VIBESTATS_GH_TOKEN secret set successfully."
   else
-    # Fallback: enterprise may block fine-grained PAT creation
-    echo "Warning: Fine-grained PAT creation blocked. Using gh auth token as VIBESTATS_TOKEN fallback."
-    _gh auth token \
-      | _gh secret set VIBESTATS_TOKEN --repo "${GITHUB_USER}/vibestats-data" \
-      || { echo "Error: Failed to set VIBESTATS_TOKEN secret." >&2; exit 1; }
-    echo "VIBESTATS_TOKEN secret set via fallback."
+    echo "Warning: Could not set VIBESTATS_GH_TOKEN — GitHub contributions heatmap will be skipped." >&2
   fi
 }
 
@@ -437,7 +506,6 @@ EOF
 # ---------------------------------------------------------------------------
 first_install_path() {
   create_vibestats_data_repo
-  write_aggregate_workflow
   setup_vibestats_token
   register_machine
 }
@@ -446,8 +514,19 @@ first_install_path() {
 # Step 12: Configure Claude Code hooks in ~/.claude/settings.json (AC #1, FR8)
 # Writes Stop and SessionStart hooks; idempotent — safe to run multiple times.
 # Uses python3 stdlib only (no jq required).
+#
+# Claude Code parses any non-empty hook stdout as event JSON. The legacy
+# `vibestats sync` command printed "vibestats: sync complete", which failed that
+# validation ("hook returned invalid ... JSON output"). Suppress all sync output
+# (empty stdout is a valid no-op) and never let a sync failure fail the hook.
+# Legacy `vibestats sync` entries are migrated in place.
 # ---------------------------------------------------------------------------
 configure_hooks() {
+  if [ "$SKIP_HOOK_CONFIGURATION" -eq 1 ]; then
+    echo "Skipping Claude Code and Codex hook configuration."
+    return 0
+  fi
+
   CLAUDE_SETTINGS="${HOME}/.claude/settings.json"
   mkdir -p "${HOME}/.claude"
   python3 - "$CLAUDE_SETTINGS" <<'PYEOF'
@@ -463,34 +542,154 @@ except (FileNotFoundError, json.JSONDecodeError):
 if not isinstance(settings, dict):
     settings = {}
 
-if 'hooks' not in settings:
-    settings['hooks'] = {}
+settings.setdefault('hooks', {})
 
-# Configure Stop hook
-stop_hooks = settings['hooks'].get('Stop', [])
-vibestats_stop_present = any(
-    any(h.get('command') == 'vibestats sync' for h in matcher.get('hooks', []))
-    for matcher in stop_hooks
-)
-if not vibestats_stop_present:
-    stop_hooks.append({'hooks': [{'type': 'command', 'command': 'vibestats sync', 'async': True}]})
-settings['hooks']['Stop'] = stop_hooks
+SYNC_COMMAND = 'vibestats sync --quiet >/dev/null 2>&1 || true'
 
-# Configure SessionStart hook
-session_hooks = settings['hooks'].get('SessionStart', [])
-vibestats_session_present = any(
-    any(h.get('command') == 'vibestats sync' for h in matcher.get('hooks', []))
-    for matcher in session_hooks
-)
-if not vibestats_session_present:
-    session_hooks.append({'hooks': [{'type': 'command', 'command': 'vibestats sync'}]})
-settings['hooks']['SessionStart'] = session_hooks
+def is_legacy(cmd):
+    return cmd == 'vibestats' or (isinstance(cmd, str) and cmd.startswith('vibestats '))
+
+def ensure_hook(hook_type, extra):
+    groups = settings['hooks'].get(hook_type, [])
+    if not isinstance(groups, list):
+        groups = []
+    # Migrate any legacy vibestats command (e.g. bare "vibestats sync") in place.
+    for group in groups:
+        if not isinstance(group, dict):
+            continue
+        for hook in group.get('hooks', []):
+            if (isinstance(hook, dict) and is_legacy(hook.get('command'))
+                    and hook.get('command') != SYNC_COMMAND):
+                hook['command'] = SYNC_COMMAND
+                hook.update(extra)
+    present = any(
+        isinstance(group, dict)
+        and any(isinstance(h, dict) and h.get('command') == SYNC_COMMAND
+                for h in group.get('hooks', []))
+        for group in groups
+    )
+    if not present:
+        groups.append({'hooks': [{'type': 'command', 'command': SYNC_COMMAND, **extra}]})
+    settings['hooks'][hook_type] = groups
+
+ensure_hook('Stop', {'async': True})
+ensure_hook('SessionStart', {})
 
 with open(settings_path, 'w') as f:
     json.dump(settings, f, indent=2)
     f.write('\n')
 PYEOF
   echo "Claude Code hooks configured in ~/.claude/settings.json"
+  configure_codex_hooks
+}
+
+# Configure Codex hooks when Codex is installed on this machine.
+# Codex treats exit 0 with empty stdout as a successful no-op hook. Keep the
+# sync harness-agnostic, discard human-readable diagnostics, and swallow sync
+# failures so they never block Codex.
+configure_codex_hooks() {
+  CODEX_DIR="${HOME}/.codex"
+  if [ ! -d "${CODEX_DIR}" ]; then
+    return 0
+  fi
+
+  CODEX_HOOKS="${CODEX_DIR}/hooks.json"
+  CODEX_CONFIG="${CODEX_DIR}/config.toml"
+  python3 - "$CODEX_HOOKS" "$CODEX_CONFIG" <<'PYEOF'
+import json
+import re
+import sys
+from pathlib import Path
+
+hooks_path = Path(sys.argv[1])
+config_path = Path(sys.argv[2])
+
+try:
+    with hooks_path.open("r") as f:
+        hooks_doc = json.load(f)
+except (FileNotFoundError, json.JSONDecodeError):
+    hooks_doc = {}
+
+if not isinstance(hooks_doc, dict):
+    hooks_doc = {}
+hooks_doc.setdefault("hooks", {})
+
+def ensure_hook(hook_type, command):
+    groups = hooks_doc["hooks"].get(hook_type, [])
+    if not isinstance(groups, list):
+        groups = []
+    for group in groups:
+        if not isinstance(group, dict):
+            continue
+        hooks = group.get("hooks", [])
+        if not isinstance(hooks, list):
+            continue
+        for hook in hooks:
+            if not isinstance(hook, dict):
+                continue
+            old_command = hook.get("command")
+            if old_command == "vibestats" or (
+                isinstance(old_command, str) and old_command.startswith("vibestats ")
+            ):
+                hook["command"] = command
+    present = any(
+        isinstance(group, dict)
+        and any(
+            isinstance(hook, dict) and hook.get("command") == command
+            for hook in group.get("hooks", [])
+        )
+        for group in groups
+    )
+    if not present:
+        groups.append({"hooks": [{"type": "command", "command": command}]})
+    hooks_doc["hooks"][hook_type] = groups
+
+codex_sync_command = "vibestats sync --quiet >/dev/null 2>&1 || true"
+ensure_hook("Stop", codex_sync_command)
+ensure_hook("SessionStart", codex_sync_command)
+
+hooks_path.parent.mkdir(parents=True, exist_ok=True)
+with hooks_path.open("w") as f:
+    json.dump(hooks_doc, f, indent=2)
+    f.write("\n")
+
+try:
+    config_text = config_path.read_text()
+except FileNotFoundError:
+    config_text = ""
+
+lines = config_text.splitlines()
+legacy_key = re.compile(r"^\s*codex_hooks\s*=")
+hooks_key = re.compile(r"^\s*hooks\s*=")
+lines = [line for line in lines if not legacy_key.match(line)]
+
+features_idx = None
+hooks_present = False
+in_features = False
+for i, line in enumerate(lines):
+    stripped = line.strip()
+    if stripped.startswith("["):
+        in_features = stripped == "[features]"
+        if in_features:
+            features_idx = i
+    elif in_features and hooks_key.match(line):
+        hooks_present = True
+
+if hooks_present:
+    pass
+elif features_idx is not None:
+    insert_at = features_idx + 1
+    while insert_at < len(lines) and not lines[insert_at].lstrip().startswith("["):
+        insert_at += 1
+    lines.insert(insert_at, "hooks = true")
+else:
+    if lines and lines[-1].strip():
+        lines.append("")
+    lines.extend(["[features]", "hooks = true"])
+
+config_path.write_text("\n".join(lines) + "\n")
+PYEOF
+  echo "Codex hooks configured in ~/.codex/hooks.json"
 }
 
 # ---------------------------------------------------------------------------
@@ -595,12 +794,49 @@ trigger_initial_aggregate() {
 # Main entrypoint
 # ---------------------------------------------------------------------------
 main() {
+  # Parse flags; unknown args exit non-zero so we don't silently swallow typos.
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --skip-binary)
+        SKIP_BINARY=1
+        shift
+        ;;
+      --skip-hook-configuration)
+        SKIP_HOOK_CONFIGURATION=1
+        shift
+        ;;
+      -h|--help)
+        echo "Usage: install.sh [--skip-binary] [--skip-hook-configuration]"
+        echo "  --skip-binary  Use the existing 'vibestats' on PATH (e.g. from"
+        echo "                 'cargo install') instead of downloading a release."
+        echo "  --skip-hook-configuration"
+        echo "                 Do not configure Claude Code or Codex hooks."
+        exit 0
+        ;;
+      *)
+        echo "Error: Unknown argument: $1" >&2
+        echo "Usage: install.sh [--skip-binary] [--skip-hook-configuration]" >&2
+        exit 2
+        ;;
+    esac
+  done
+
   echo "=== vibestats installer ==="
 
   install_gh_if_missing
   check_gh_version
   check_gh_auth
-  download_and_install_binary
+
+  if [ "$SKIP_BINARY" -eq 1 ]; then
+    if ! command -v vibestats > /dev/null 2>&1; then
+      echo "Error: --skip-binary set but 'vibestats' is not on PATH." >&2
+      echo "  Install it first (e.g. 'cargo install vibestats') and re-run." >&2
+      exit 1
+    fi
+    echo "Using existing vibestats binary at: $(command -v vibestats)"
+  else
+    download_and_install_binary
+  fi
 
   # Step 6: Detect install mode (first-install or multi-machine)
   detect_install_mode
@@ -614,6 +850,14 @@ main() {
       first_install_path
       ;;
   esac
+
+  # Ensure the aggregate workflow template and the contributions token are current
+  # on EVERY run (first-install AND multi-machine). write_aggregate_workflow is
+  # update-capable (SHA-aware), so existing users picking up new features — like
+  # the GitHub contributions heatmap — get the refreshed template + secret on
+  # re-install, not just on the very first install.
+  write_aggregate_workflow
+  setup_github_contributions_token
 
   # Steps 12–15: shared final steps (always run)
   configure_hooks

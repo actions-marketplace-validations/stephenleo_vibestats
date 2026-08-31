@@ -44,6 +44,10 @@ EXPECTED_DAYS = {
         "cache_read_tokens": 1500, "cache_creation_tokens": 700,
         "models": {"claude-sonnet-4-5": 3500, "codex-mini": 500},
         "longest_session_minutes": 20, "message_count": 30, "tool_uses": 15,
+        "harnesses": {
+            "claude": {"input_tokens": 8000, "output_tokens": 3500, "cache_creation_tokens": 700},
+            "codex": {"input_tokens": 1000, "output_tokens": 500, "cache_creation_tokens": 0},
+        },
     },
     "2026-04-10": {
         "sessions": 5, "active_minutes": 75,
@@ -51,6 +55,9 @@ EXPECTED_DAYS = {
         "cache_read_tokens": 2300, "cache_creation_tokens": 900,
         "models": {"claude-sonnet-4-5": 3000, "claude-opus-4": 800},
         "longest_session_minutes": 30, "message_count": 26, "tool_uses": 15,
+        "harnesses": {
+            "claude": {"input_tokens": 10000, "output_tokens": 3800, "cache_creation_tokens": 900},
+        },
     },
     "2026-04-11": {
         "sessions": 5, "active_minutes": 75,
@@ -58,6 +65,9 @@ EXPECTED_DAYS = {
         "cache_read_tokens": 1500, "cache_creation_tokens": 600,
         "models": {"claude-sonnet-4-5": 2500},
         "longest_session_minutes": 25, "message_count": 18, "tool_uses": 10,
+        "harnesses": {
+            "claude": {"input_tokens": 6000, "output_tokens": 2500, "cache_creation_tokens": 600},
+        },
     },
 }
 
@@ -131,12 +141,16 @@ class TestAggregatePurgedMachineSkipped(unittest.TestCase):
 class TestAggregateOutputSchema(unittest.TestCase):
     """5.1-UNIT-003: Output schema conforms to public spec — no machine IDs/paths/hostnames (P0, R-002)."""
 
-    def test_output_has_exactly_three_top_level_keys(self):
-        """data.json must have exactly: generated_at, username, days. No extras."""
+    def test_output_has_exactly_expected_top_level_keys(self):
+        """data.json must have exactly: generated_at, username, days,
+        github_contributions. No extras (no machine IDs/paths/hostnames)."""
         agg = _import_aggregate()
         result = agg.aggregate(FIXTURES_ROOT, "testuser")
 
-        self.assertEqual(set(result.keys()), {"generated_at", "username", "days"})
+        self.assertEqual(
+            set(result.keys()),
+            {"generated_at", "username", "days", "github_contributions"},
+        )
 
     def test_days_values_have_only_expected_fields(self):
         """Each days entry must have exactly the expected fields.
@@ -148,8 +162,9 @@ class TestAggregateOutputSchema(unittest.TestCase):
             "sessions", "active_minutes", "input_tokens", "output_tokens",
             "cache_read_tokens", "cache_creation_tokens", "models",
             "longest_session_minutes", "message_count", "tool_uses",
+            "harnesses",
         }
-        numeric_fields = expected_keys - {"models"}
+        numeric_fields = expected_keys - {"models", "harnesses"}
 
         for date_key, day_data in result["days"].items():
             self.assertEqual(
@@ -441,6 +456,119 @@ class TestAggregateRegistryMissingOrMalformed(unittest.TestCase):
 
         # Malformed registry → empty purged set → machine included
         self.assertEqual(result["days"]["2026-04-09"]["sessions"], 5)
+
+
+class TestAggregateHarnessBreakdown(unittest.TestCase):
+    """5.1-UNIT-012/013/014: Per-harness token breakdown preserved in days output."""
+
+    def test_harnesses_field_present_with_claude_and_codex_keys(self):
+        """Given fixtures with both claude and codex partitions on 2026-04-09,
+        the day record must contain a 'harnesses' field with both keys."""
+        agg = _import_aggregate()
+        result = agg.aggregate(FIXTURES_ROOT, "testuser")
+
+        day = result["days"]["2026-04-09"]
+        self.assertIn("harnesses", day)
+        self.assertIn("claude", day["harnesses"])
+        self.assertIn("codex", day["harnesses"])
+
+    def test_harness_token_totals_match_partition_sources(self):
+        """Given 2026-04-09 has claude=machine-a(5000in,2000out)+machine-b(3000in,1500out)
+        and codex=machine-a(1000in,500out), the harness breakdown must reflect those exact sums.
+        machine-purged on the same day is excluded by registry.json."""
+        agg = _import_aggregate()
+        result = agg.aggregate(FIXTURES_ROOT, "testuser")
+
+        harnesses = result["days"]["2026-04-09"]["harnesses"]
+        self.assertEqual(harnesses["claude"]["input_tokens"], 8000)
+        self.assertEqual(harnesses["claude"]["output_tokens"], 3500)
+        self.assertEqual(harnesses["claude"]["cache_creation_tokens"], 700)
+        self.assertEqual(harnesses["codex"]["input_tokens"], 1000)
+        self.assertEqual(harnesses["codex"]["output_tokens"], 500)
+        self.assertEqual(harnesses["codex"]["cache_creation_tokens"], 0)
+
+    def test_harness_input_token_sum_equals_day_input_tokens(self):
+        """Invariant: sum_h(harnesses[h].input_tokens) == day.input_tokens
+        for every day (and same for output_tokens and cache_creation_tokens)."""
+        agg = _import_aggregate()
+        result = agg.aggregate(FIXTURES_ROOT, "testuser")
+
+        for date_key, day in result["days"].items():
+            harness_input_sum = sum(h["input_tokens"] for h in day["harnesses"].values())
+            harness_output_sum = sum(h["output_tokens"] for h in day["harnesses"].values())
+            harness_cache_create_sum = sum(
+                h["cache_creation_tokens"] for h in day["harnesses"].values()
+            )
+            self.assertEqual(
+                harness_input_sum, day["input_tokens"],
+                msg=f"input_tokens harness-sum mismatch on {date_key}",
+            )
+            self.assertEqual(
+                harness_output_sum, day["output_tokens"],
+                msg=f"output_tokens harness-sum mismatch on {date_key}",
+            )
+            self.assertEqual(
+                harness_cache_create_sum, day["cache_creation_tokens"],
+                msg=f"cache_creation_tokens harness-sum mismatch on {date_key}",
+            )
+
+    def test_single_harness_day_still_emits_harnesses_field(self):
+        """Given 2026-04-11 has only claude data (machine-a/claude),
+        the harnesses field still exists with a single 'claude' key."""
+        agg = _import_aggregate()
+        result = agg.aggregate(FIXTURES_ROOT, "testuser")
+
+        day = result["days"]["2026-04-11"]
+        self.assertIn("harnesses", day)
+        self.assertEqual(set(day["harnesses"].keys()), {"claude"})
+        self.assertEqual(day["harnesses"]["claude"]["input_tokens"], 6000)
+        self.assertEqual(day["harnesses"]["claude"]["output_tokens"], 2500)
+        self.assertEqual(day["harnesses"]["claude"]["cache_creation_tokens"], 600)
+
+
+class TestGithubContributions(unittest.TestCase):
+    """GitHub contributions (issue #117) folded into data.json as a top-level key."""
+
+    def test_missing_file_yields_empty_dict(self):
+        """Fixtures have no github/contributions.json → key present but empty.
+        The Action must never fail when the feature is unused."""
+        agg = _import_aggregate()
+        result = agg.aggregate(FIXTURES_ROOT, "testuser")
+        self.assertEqual(result["github_contributions"], {})
+
+    def test_loads_only_days_and_drops_internal_fields(self):
+        """github_contributions carries only the per-day counts — internal
+        bookkeeping (last_updated, backfilled_to_year) must not leak through."""
+        agg = _import_aggregate()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            (root / "github").mkdir()
+            (root / "github" / "contributions.json").write_text(
+                json.dumps({
+                    "last_updated": "2026-06-29",
+                    "backfilled_to_year": 2019,
+                    "days": {"2026-06-28": {"total": 12, "commits": 5, "prs": 2,
+                                            "issues": 1, "reviews": 4}},
+                }),
+                encoding="utf-8",
+            )
+            result = agg.aggregate(root, "testuser")
+
+        gc = result["github_contributions"]
+        self.assertEqual(gc, {"2026-06-28": {"total": 12, "commits": 5, "prs": 2,
+                                             "issues": 1, "reviews": 4}})
+        self.assertNotIn("last_updated", gc)
+        self.assertNotIn("backfilled_to_year", gc)
+
+    def test_malformed_file_is_not_fatal(self):
+        """A corrupt contributions.json degrades to {} rather than crashing."""
+        agg = _import_aggregate()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            (root / "github").mkdir()
+            (root / "github" / "contributions.json").write_text("{ not json", encoding="utf-8")
+            result = agg.aggregate(root, "testuser")
+        self.assertEqual(result["github_contributions"], {})
 
 
 if __name__ == "__main__":

@@ -1,33 +1,43 @@
 ---
 import Base from '../layouts/Base.astro';
 ---
-<Base title="vibestats dashboard">
-  <!-- Early fetch: start data download in <head>, before the 316KB module loads -->
+<Base
+  title="VibeStats dashboard"
+  description="View a VibeStats user's public coding activity dashboard."
+  noindex
+>
+  <!-- Early fetch: start data download in <head>, before the module loads -->
   <script is:inline slot="head">
     (function() {
       var RE = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38})$/;
       var seg = window.location.pathname.split('/').filter(Boolean)[0] || '';
       var user = RE.test(seg) ? seg : '';
       if (user) {
-        window.__vibestatsData = fetch(
-          'https://raw.githubusercontent.com/' + user + '/' + user + '/main/vibestats/data.json'
-        ).then(function(r) { return r.ok ? r.json() : null; })
+        var url = 'https://raw.githubusercontent.com/' + user + '/' + user + '/main/vibestats/data.json?v=' + Date.now();
+        window.__vibestatsData = fetch(url, { cache: 'no-store' })
+          .then(function(r) { return r.ok ? r.json() : null; })
          .catch(function() { return null; });
       }
     })();
   </script>
 
   <main class="dashboard">
-    <!-- Header -->
-    <div class="dash-header">
-      <div class="dash-header-left">
-        <img id="dash-avatar" class="dash-avatar" src="" alt="" hidden />
+    <!-- Profile header -->
+    <div class="profile">
+      <div class="profile-left">
+        <img id="dash-avatar" class="avatar" src="" alt="" hidden />
         <div>
-          <h1 id="dash-title">vibestats dashboard</h1>
-          <p id="dash-subtitle" class="dash-meta"></p>
+          <div class="profile-name-row">
+            <h1 id="dash-title">VibeStats dashboard</h1>
+            <span id="machines-pill" class="machines-pill" hidden></span>
+          </div>
+          <p id="dash-subtitle" class="profile-meta"></p>
         </div>
       </div>
-      <div id="year-toggle" class="year-pills" aria-label="Select year"></div>
+      <div class="profile-actions" id="profile-actions" hidden>
+        <button id="share-btn" type="button" class="btn-secondary">Share</button>
+        <a id="gh-link" class="btn-primary" target="_blank" rel="noopener noreferrer">View on GitHub</a>
+      </div>
     </div>
 
     <!-- Loading / Error -->
@@ -37,68 +47,93 @@ import Base from '../layouts/Base.astro';
     </div>
     <div id="error-state" class="state-msg error" hidden></div>
 
-    <!-- Dashboard content (hidden until data loads) -->
     <section id="dashboard-content" hidden>
 
       <!-- KPI Row -->
       <div id="kpi-row" class="kpi-row"></div>
 
-      <!-- Activity Heatmap (full width) -->
-      <div class="card full-width">
-        <h3 class="card-title">Activity Heatmap <span class="info-icon" role="img" aria-label="GitHub-style heatmap of daily activity. Use the tabs to switch between metrics. Shows the selected year across all machines.">i<span class="info-tooltip">GitHub-style heatmap of daily activity. Use the tabs to switch between metrics. Shows the selected year across all machines.</span></span></h3>
-        <div id="heatmap-tabs" class="tabs">
-          <button class="tab active" data-metric="sessions">Sessions</button>
-          <button class="tab" data-metric="tokens">Tokens</button>
-          <button class="tab" data-metric="active_minutes">Active Time</button>
-          <button class="tab" data-metric="tool_uses">Tool Uses</button>
-        </div>
-        <div class="heatmap-wrapper">
-          <div class="day-labels" aria-hidden="true">
-            <span></span><span>Mon</span><span></span><span>Wed</span><span></span><span>Fri</span><span></span>
+      <!-- Activity Heatmap -->
+      <div class="card">
+        <div class="card-head">
+          <div id="heatmap-tabs" class="pill-tabs">
+            <button class="pill active" data-metric="sessions">Sessions</button>
+            <button class="pill" data-metric="tokens">Tokens</button>
+            <button class="pill" data-metric="active_minutes">Active Time</button>
+            <button class="pill" data-metric="tool_uses">Tool Uses</button>
           </div>
-          <div id="cal-heatmap"></div>
+          <select id="year-select" class="range-select" aria-label="Select range"></select>
+        </div>
+        <div class="stat-row">
+          <div>
+            <div id="heat-number" class="big-number">0</div>
+            <div id="heat-caption" class="big-caption"></div>
+          </div>
+          <div class="legend-scale">
+            <span>Less</span><span id="heat-legend" class="legend-swatches"></span><span>More</span>
+          </div>
+        </div>
+        <div id="cal-heatmap"></div>
+      </div>
+
+      <!-- Weekly summary row -->
+      <div class="three-col">
+        <!-- Weekly token consumption -->
+        <div class="card">
+          <div class="card-head">
+            <h3 class="card-title">Weekly Token Consumption</h3>
+            <span class="card-meta">last 12 weeks</span>
+          </div>
+          <div id="token-chart" class="token-bars"></div>
+          <div class="bars-axis"><span>12 weeks ago</span><span>This week</span></div>
+          <div class="chart-legend">
+            <span class="legend-item"><span class="legend-swatch" style="background:#ea580c"></span>Output</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:#fb923c"></span>Input</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:#fed7aa"></span>Cache create</span>
+          </div>
+        </div>
+        <!-- Efficiency -->
+        <div class="card">
+          <div class="card-head">
+            <h3 class="card-title">Efficiency</h3>
+            <span class="card-meta">12-week avg</span>
+          </div>
+          <div id="efficiency" class="eff-rows"></div>
         </div>
       </div>
 
-      <!-- Token Trend + Model Mix -->
-      <div class="grid-2">
-        <div class="card">
-          <h3 class="card-title">Daily Token Consumption <span id="token-chart-range" class="card-range"></span> <span class="info-icon" role="img" aria-label="Daily input + output tokens over the last 30 days. Darker bars = more output tokens relative to input.">i<span class="info-tooltip">Daily input + output tokens over the last 30 days, all machines. Darker bars = more output tokens relative to input.</span></span></h3>
-          <div id="token-chart" class="chart-area"></div>
-          <div id="token-chart-labels" class="chart-labels"></div>
+      <!-- Model token usage over time -->
+      <div class="card model-area-card">
+        <div class="card-head">
+          <h3 class="card-title">Model Token Usage</h3>
+          <select id="model-year-select" class="range-select" aria-label="Select model token range"></select>
         </div>
-        <div class="card">
-          <h3 class="card-title">Model Usage Breakdown <span class="info-icon" role="img" aria-label="Share of output tokens by Claude model, all time across all machines.">i<span class="info-tooltip">Share of output tokens by Claude model, all time across all machines.</span></span></h3>
-          <div id="model-chart" class="donut-wrapper"></div>
-        </div>
+        <div id="model-area-chart" class="model-area-chart"></div>
+        <div id="model-area-legend" class="chart-legend"></div>
       </div>
 
-      <!-- Sparkline Trends + Streak -->
-      <div class="grid-2">
-        <div class="card">
-          <h3 class="card-title">Weekly Trends <span class="info-icon" role="img" aria-label="Sparklines showing the last 12 weeks. Each bar is one week's total. The value on the right is the most recent week.">i<span class="info-tooltip">Last 12 weeks of activity. Each bar = one week's total. Value on right = most recent week.</span></span></h3>
-          <div id="sparklines"></div>
-        </div>
-        <div class="card">
-          <h3 class="card-title" id="streak-title">Current Streak</h3>
-          <p id="streak-subtitle" class="streak-sub"></p>
-          <div id="streak-grid" class="streak-visual"></div>
-        </div>
-      </div>
-
-      <!-- Recent Activity + Efficiency -->
-      <div class="grid-2">
-        <div class="card">
-          <h3 class="card-title">Recent Active Days <span class="info-icon" role="img" aria-label="The 5 most recent days with at least one session, across all machines.">i<span class="info-tooltip">The 5 most recent days with at least one session, across all machines.</span></span></h3>
-          <div id="recent-days" class="timeline"></div>
-        </div>
-        <div class="card">
-          <h3 class="card-title">Efficiency Metrics <span class="info-icon" role="img" aria-label="Derived ratios over 12 weeks. Tokens/min = throughput, cache hit % = prompt cache reuse, tools/session = tool invocations per session.">i<span class="info-tooltip">Derived ratios over 12 weeks. Tokens/min = throughput. Cache hit % = prompt cache reuse. Tools/session = tool invocations per session.</span></span></h3>
-          <div id="efficiency"></div>
+      <!-- GitHub Contributions -->
+      <div id="github-card" class="card gh-card" hidden>
+        <h3 class="card-title">GitHub Contributions</h3>
+        <p class="card-desc">The heatmap that renders on your GitHub profile — includes your aggregated private contributions too, updated daily.</p>
+        <div class="gh-panel">
+          <div class="gh-panel-head">
+            <span id="gh-panel-label" class="gh-panel-label"></span>
+            <div class="gh-panel-right">
+              <span id="gh-count" class="gh-count"></span>
+              <select id="gh-year-select" class="range-select" aria-label="Select GitHub range"></select>
+            </div>
+          </div>
+          <div id="gh-heatmap"></div>
         </div>
       </div>
 
     </section>
+
+    <p class="star-line">
+      ⭐ Found VibeStats useful?
+      <a href="https://github.com/stephenleo/vibestats" target="_blank" rel="noopener noreferrer">Star it on GitHub</a>
+      to help others discover it.
+    </p>
   </main>
 </Base>
 
@@ -119,12 +154,15 @@ import Base from '../layouts/Base.astro';
     longest_session_minutes?: number;
     message_count?: number;
     tool_uses?: number;
+    harnesses?: Record<string, { input_tokens: number; output_tokens: number; cache_creation_tokens?: number }>;
   }
-
+  interface GithubDay { total: number; commits: number; prs: number; issues: number; reviews: number; }
   interface VibestatsData {
     generated_at: string;
     username: string;
     days: Record<string, DayEntry>;
+    github_contributions?: Record<string, GithubDay>;
+    machines?: unknown[];
   }
 
   // ── DOM refs ───────────────────────────────────────────────────────
@@ -135,19 +173,25 @@ import Base from '../layouts/Base.astro';
   const subtitleEl = document.getElementById('dash-subtitle')!;
   const avatarEl = document.getElementById('dash-avatar') as HTMLImageElement;
   avatarEl.onerror = () => { avatarEl.hidden = true; };
-  const yearToggleEl = document.getElementById('year-toggle')!;
+  const machinesPillEl = document.getElementById('machines-pill')!;
+  const profileActionsEl = document.getElementById('profile-actions')!;
+  const shareBtnEl = document.getElementById('share-btn')!;
+  const ghLinkEl = document.getElementById('gh-link') as HTMLAnchorElement;
+  const yearSelectEl = document.getElementById('year-select') as HTMLSelectElement;
   const kpiRowEl = document.getElementById('kpi-row')!;
+  const heatNumberEl = document.getElementById('heat-number')!;
+  const heatCaptionEl = document.getElementById('heat-caption')!;
+  const heatLegendEl = document.getElementById('heat-legend')!;
   const tokenChartEl = document.getElementById('token-chart')!;
-  const tokenChartLabelsEl = document.getElementById('token-chart-labels')!;
-  const tokenChartRangeEl = document.getElementById('token-chart-range')!;
-  const modelChartEl = document.getElementById('model-chart')!;
-  const sparklinesEl = document.getElementById('sparklines')!;
-  const streakTitleEl = document.getElementById('streak-title')!;
-  const streakSubEl = document.getElementById('streak-subtitle')!;
-  const streakGridEl = document.getElementById('streak-grid')!;
-  const recentDaysEl = document.getElementById('recent-days')!;
+  const modelAreaChartEl = document.getElementById('model-area-chart')!;
+  const modelAreaLegendEl = document.getElementById('model-area-legend')!;
+  const modelYearSelectEl = document.getElementById('model-year-select') as HTMLSelectElement;
   const efficiencyEl = document.getElementById('efficiency')!;
   const heatmapTabsEl = document.getElementById('heatmap-tabs')!;
+  const githubCardEl = document.getElementById('github-card')!;
+  const ghYearSelectEl = document.getElementById('gh-year-select') as HTMLSelectElement;
+  const ghCountEl = document.getElementById('gh-count')!;
+  const ghPanelLabelEl = document.getElementById('gh-panel-label')!;
 
   // ── Username discovery ─────────────────────────────────────────────
   const GH_RE = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38})$/;
@@ -155,18 +199,23 @@ import Base from '../layouts/Base.astro';
   const username = GH_RE.test(rawSegment) ? rawSegment : '';
 
   if (username) {
-    document.title = `vibestats — @${username}`;
-    titleEl.textContent = `@${username}`;
-    subtitleEl.textContent = 'Claude Code Analytics';
+    document.title = `VibeStats — @${username}`;
+    titleEl.textContent = username;
     avatarEl.alt = `${username}'s GitHub avatar`;
-    avatarEl.src = `https://github.com/${username}.png?size=80`;
+    avatarEl.src = `https://github.com/${username}.png?size=120`;
     avatarEl.hidden = false;
+    ghLinkEl.href = `https://github.com/${username}`;
+    profileActionsEl.hidden = false;
+    ghPanelLabelEl.textContent = `${username}'s GitHub contributions`;
   }
 
   // ── State ──────────────────────────────────────────────────────────
   let calInstance: CalHeatmap | null = null;
+  let ghInstance: CalHeatmap | null = null;
   let vibestatsData: VibestatsData | null = null;
-  let currentYear = '';
+  let currentRange: 'L12M' | string = 'L12M';
+  let modelRange: 'L12M' | string = 'L12M';
+  let ghRange: 'L12M' | string = 'L12M';
   let currentMetric = 'sessions';
 
   // ── Helpers ────────────────────────────────────────────────────────
@@ -175,63 +224,81 @@ import Base from '../layouts/Base.astro';
     errorEl.textContent = msg;
     errorEl.hidden = false;
   }
-
-  function clearEl(el: HTMLElement): void {
-    while (el.firstChild) el.removeChild(el.firstChild);
-  }
-
+  function clearEl(el: HTMLElement): void { while (el.firstChild) el.removeChild(el.firstChild); }
   function fmtTokens(n: number): string {
     if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(1)}B`;
     if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
     if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
     return String(n);
   }
-
-  function fmtMinutes(m: number): string {
-    if (m >= 60) return `${Math.round(m / 60)}h`;
-    return `${m}m`;
-  }
-
+  function fmtMinutes(m: number): string { return m >= 60 ? `${Math.round(m / 60)}h` : `${m}m`; }
   function fmtDelta(current: number, previous: number): { text: string; up: boolean } {
     if (previous === 0) return { text: current > 0 ? 'new' : '—', up: true };
     const pct = Math.round(((current - previous) / previous) * 100);
-    const arrow = pct >= 0 ? '\u25B2' : '\u25BC';
+    const arrow = pct >= 0 ? '▲' : '▼';
     return { text: `${arrow} ${Math.abs(pct)}%`, up: pct >= 0 };
   }
-
   function dateStr(d: Date): string { return d.toISOString().slice(0, 10); }
-
-  function daysAgo(n: number): Date {
-    const d = new Date();
-    d.setDate(d.getDate() - n);
-    return d;
-  }
+  function daysAgo(n: number): Date { const d = new Date(); d.setDate(d.getDate() - n); return d; }
 
   function metricValue(entry: DayEntry, metric: string): number {
     switch (metric) {
       case 'sessions': return entry.sessions;
-      case 'tokens': return (entry.input_tokens ?? 0) + (entry.output_tokens ?? 0);
+      case 'tokens': return tokensTotal(entry);
       case 'active_minutes': return entry.active_minutes;
       case 'tool_uses': return entry.tool_uses ?? 0;
       default: return entry.sessions;
     }
   }
 
-  function colorScale(metric: string): { range: string[]; domain: number[] } {
-    const isDark = document.documentElement.classList.contains('dark');
-    const empty = isDark ? '#2a3346' : '#ebedf0';
-    switch (metric) {
-      case 'sessions':
-        return { range: [empty, '#fef3e8', '#fed7aa', '#fb923c', '#f97316'], domain: [1, 10, 50, 100] };
-      case 'tokens':
-        return { range: [empty, '#dbeafe', '#93c5fd', '#3b82f6', '#1d4ed8'], domain: [1, 50000, 200000, 500000] };
-      case 'active_minutes':
-        return { range: [empty, '#d1fae5', '#6ee7b7', '#10b981', '#047857'], domain: [1, 30, 120, 300] };
-      case 'tool_uses':
-        return { range: [empty, '#ede9fe', '#c4b5fd', '#8b5cf6', '#6d28d9'], domain: [1, 20, 100, 300] };
-      default:
-        return { range: [empty, '#fef3e8', '#fed7aa', '#fb923c', '#f97316'], domain: [1, 10, 50, 100] };
+  // Per-metric colour ramps (4 active steps). GitHub keeps its canonical green.
+  const PALETTES: Record<string, string[]> = {
+    sessions:       ['#fed7aa', '#fb923c', '#f97316', '#c2410c'],
+    tokens:         ['#93c5fd', '#60a5fa', '#3b82f6', '#1d4ed8'],
+    active_minutes: ['#6ee7b7', '#34d399', '#10b981', '#047857'],
+    tool_uses:      ['#c4b5fd', '#a78bfa', '#8b5cf6', '#6d28d9'],
+    github:         ['#9be9a8', '#40c463', '#30a14e', '#216e39'],
+  };
+  // Step-4 (headline) colour per metric — the saturated mid-dark step.
+  const STEP4: Record<string, string> = {
+    sessions: '#f97316', tokens: '#3b82f6', active_minutes: '#10b981', tool_uses: '#8b5cf6', github: '#30a14e',
+  };
+  const METRIC_CAPTION: Record<string, string> = {
+    sessions: 'sessions across all machines',
+    tokens: 'tokens across all machines',
+    active_minutes: 'minutes active across all machines',
+    tool_uses: 'tool uses across all machines',
+  };
+  function metricNumber(metric: string, n: number): string {
+    if (metric === 'tokens') return fmtTokens(n);
+    if (metric === 'active_minutes') return fmtMinutes(n);
+    return n.toLocaleString();
+  }
+
+  function quantile(sortedAsc: number[], q: number): number {
+    const idx = Math.min(sortedAsc.length - 1, Math.floor(sortedAsc.length * q));
+    return sortedAsc[idx];
+  }
+  function niceCeil(n: number): number {
+    if (n <= 10) return Math.ceil(n);
+    const mag = Math.pow(10, Math.floor(Math.log10(n)));
+    return Math.ceil(n / mag) * mag;
+  }
+  function emptyColor(): string {
+    return document.documentElement.classList.contains('dark') ? '#2a3346' : '#ebedf0';
+  }
+  function colorScale(metric: string, values: number[]): { range: string[]; domain: number[] } {
+    const empty = emptyColor();
+    const palette = PALETTES[metric] ?? PALETTES.sessions;
+    const nz = values.filter(v => v > 0).sort((a, b) => a - b);
+    if (nz.length === 0) return { range: [empty, ...palette], domain: [1, 2, 3, 4] };
+    const raw = [1, niceCeil(quantile(nz, 0.4)), niceCeil(quantile(nz, 0.7)), niceCeil(quantile(nz, 0.9))];
+    const domain: number[] = [];
+    for (const v of raw) {
+      const prev = domain[domain.length - 1];
+      domain.push(prev !== undefined && v <= prev ? prev + 1 : v);
     }
+    return { range: [empty, ...palette], domain };
   }
 
   // ── Data aggregation helpers ───────────────────────────────────────
@@ -245,10 +312,50 @@ import Base from '../layouts/Base.astro';
     }
     return entries;
   }
-
+  // 12 Sunday-aligned calendar weeks (oldest→newest) so the bars line up with
+  // the heatmap's columns (cal-heatmap's ghDay starts weeks on Sunday).
+  function weekBuckets(): Array<{ start: Date; end: Date }> {
+    const now = new Date();
+    const sunday = new Date(now);
+    sunday.setDate(now.getDate() - now.getDay());
+    const buckets: Array<{ start: Date; end: Date }> = [];
+    for (let w = 11; w >= 0; w--) {
+      const start = new Date(sunday);
+      start.setDate(sunday.getDate() - w * 7);
+      const end = new Date(start);
+      end.setDate(start.getDate() + 6);
+      buckets.push({ start, end });
+    }
+    return buckets;
+  }
   function sumField(entries: DayEntry[], fn: (e: DayEntry) => number): number {
     return entries.reduce((s, e) => s + fn(e), 0);
   }
+  function tokensTotal(e: DayEntry): number {
+    return (e.input_tokens ?? 0) + (e.output_tokens ?? 0) + (e.cache_creation_tokens ?? 0);
+  }
+  function harnessOf(model: string): string | null {
+    if (/^claude-/.test(model)) return 'claude';
+    if (/^(gpt-|o\d|codex)/i.test(model)) return 'codex';
+    return null;
+  }
+  function modelTokenTotals(day: DayEntry): Record<string, number> {
+    const harnessOutput: Record<string, number> = {};
+    for (const [model, output] of Object.entries(day.models ?? {})) {
+      const harness = harnessOf(model);
+      if (harness) harnessOutput[harness] = (harnessOutput[harness] ?? 0) + output;
+    }
+    return Object.fromEntries(Object.entries(day.models ?? {}).map(([model, output]) => {
+      const harness = harnessOf(model);
+      const weight = harness && harnessOutput[harness] > 0 ? output / harnessOutput[harness] : 0;
+      const details = harness ? day.harnesses?.[harness] : undefined;
+      return [model, output + weight * ((details?.input_tokens ?? 0) + (details?.cache_creation_tokens ?? 0))];
+    }));
+  }
+  function formatModelLabel(model: string): string {
+    return model === 'Others' ? model : model.replace(/^claude-/, '').replace(/-(\d)/, ' $1');
+  }
+  const MODEL_COLORS = ['#2563eb', '#7c3aed', '#0891b2', '#db2777', '#4f46e5', '#0d9488', '#94a3b8'];
 
   // ── KPI rendering ─────────────────────────────────────────────────
   function renderKPIs(data: VibestatsData): void {
@@ -257,33 +364,50 @@ import Base from '../layouts/Base.astro';
     const prev30 = daysInRange(data, daysAgo(59), daysAgo(30));
     const allDays = Object.values(data.days);
 
-    const totalTokens = sumField(allDays, e => (e.input_tokens ?? 0) + (e.output_tokens ?? 0));
+    const totalTokens = sumField(allDays, tokensTotal);
     const totalSessions = sumField(allDays, e => e.sessions);
     const totalMinutes = sumField(allDays, e => e.active_minutes);
     const totalToolUses = sumField(allDays, e => e.tool_uses ?? 0);
 
     const dSessions = fmtDelta(sumField(cur30, e => e.sessions), sumField(prev30, e => e.sessions));
-    const dTokens = fmtDelta(
-      sumField(cur30, e => (e.input_tokens ?? 0) + (e.output_tokens ?? 0)),
-      sumField(prev30, e => (e.input_tokens ?? 0) + (e.output_tokens ?? 0))
-    );
+    const dTokens = fmtDelta(sumField(cur30, tokensTotal), sumField(prev30, tokensTotal));
     const dMinutes = fmtDelta(sumField(cur30, e => e.active_minutes), sumField(prev30, e => e.active_minutes));
 
-    // Streaks
     const activeDates = new Set(Object.keys(data.days));
     let currentStreak = 0;
     const check = new Date(dateStr(now));
     while (activeDates.has(dateStr(check))) { currentStreak++; check.setDate(check.getDate() - 1); }
+    let longestStreak = 0, streak = 0;
+    const sortedDates = [...activeDates].sort();
+    for (let i = 0; i < sortedDates.length; i++) {
+      if (i === 0) streak = 1;
+      else {
+        const prev = new Date(sortedDates[i - 1]);
+        const curr = new Date(sortedDates[i]);
+        streak = (curr.getTime() - prev.getTime()) / 86_400_000 === 1 ? streak + 1 : 1;
+      }
+      longestStreak = Math.max(longestStreak, streak);
+    }
 
-    const avgMin = totalSessions > 0 ? Math.round(totalMinutes / totalSessions) : 0;
+    const harnessTotals: Record<string, number> = {};
+    for (const day of allDays) {
+      for (const [h, v] of Object.entries(day.harnesses ?? {})) {
+        harnessTotals[h] = (harnessTotals[h] ?? 0)
+          + (v.input_tokens ?? 0) + (v.output_tokens ?? 0) + (v.cache_creation_tokens ?? 0);
+      }
+    }
+    const harnessTotal = Object.values(harnessTotals).reduce((s, v) => s + v, 0);
+    const topHarness = Object.entries(harnessTotals).sort((a, b) => b[1] - a[1])[0];
+    const topHarnessShare = topHarness && harnessTotal > 0 ? Math.round((topHarness[1] / harnessTotal) * 100) : 0;
+    const topHarnessName = topHarness ? topHarness[0].charAt(0).toUpperCase() + topHarness[0].slice(1) : '';
 
-    const kpis: Array<{ label: string; value: string; info: string; delta?: string; up?: boolean }> = [
-      { label: 'Total Tokens', value: fmtTokens(totalTokens), info: 'Input + output tokens across all sessions and machines, all time.', delta: dTokens.text, up: dTokens.up },
-      { label: 'Sessions', value: totalSessions.toLocaleString(), info: 'Total Claude Code sessions across all machines, all time.', delta: dSessions.text, up: dSessions.up },
+    const kpis: Array<{ label: string; value: string; info: string; delta?: string; up?: boolean; sub?: string; accent?: boolean }> = [
+      { label: 'Total Tokens', value: fmtTokens(totalTokens), info: 'Input + output + cache-creation tokens across all sessions and machines, all time. Matches Claude Code /stats. Cache reads excluded.', delta: dTokens.text, up: dTokens.up },
+      { label: 'Sessions', value: totalSessions.toLocaleString(), info: 'Total AI coding sessions across all machines, all time.', delta: dSessions.text, up: dSessions.up },
       { label: 'Active Time', value: fmtMinutes(totalMinutes), info: 'Sum of all session durations across all machines, all time.', delta: dMinutes.text, up: dMinutes.up },
-      { label: 'Current Streak', value: currentStreak > 0 ? `${currentStreak}d` : '—', info: 'Consecutive days with at least one session, ending today.' },
-      { label: 'Avg Session', value: avgMin > 0 ? `${avgMin}m` : '—', info: 'Average session duration: total active time / total sessions.' },
-      { label: 'Tool Uses', value: fmtTokens(totalToolUses), info: 'Total tool invocations (file edits, searches, commands, etc.) all time.' },
+      { label: 'Current Streak', value: currentStreak > 0 ? `${currentStreak}d` : '—', info: 'Consecutive days with at least one session, ending today.', sub: longestStreak > 0 ? `longest ${longestStreak}d` : undefined, accent: true },
+      { label: 'Top Harness', value: topHarnessShare > 0 ? `${topHarnessShare}%` : '—', info: 'Share of all-time tokens (input + output + cache-creation) on your most-used harness, across all machines.', sub: topHarnessName || undefined },
+      { label: 'Tool Uses', value: fmtTokens(totalToolUses), info: 'Total tool invocations (file edits, searches, commands, etc.) all time.', sub: 'all time' },
     ];
 
     clearEl(kpiRowEl);
@@ -307,966 +431,697 @@ import Base from '../layouts/Base.astro';
       header.appendChild(label);
       header.appendChild(infoBtn);
       const value = document.createElement('span');
-      value.className = 'kpi-value';
+      value.className = 'kpi-value' + (k.accent ? ' accent' : '');
       value.textContent = k.value;
       card.appendChild(header);
       card.appendChild(value);
       if (k.delta && k.delta !== '—') {
         const delta = document.createElement('span');
         delta.className = 'kpi-delta' + (k.up ? '' : ' down');
-        delta.textContent = k.delta + ' vs last 30d';
+        delta.textContent = k.delta + ' vs 30d';
         card.appendChild(delta);
+      } else if (k.sub) {
+        const sub = document.createElement('span');
+        sub.className = 'kpi-sub';
+        sub.textContent = k.sub;
+        card.appendChild(sub);
       }
       kpiRowEl.appendChild(card);
     }
   }
 
-  // ── Heatmap ────────────────────────────────────────────────────────
-  // #cal-heatmap is the actual overflow container (it has `overflow-x: auto`
-  // in the stylesheet), so the cal-heatmap SVG scrolls inside it — not
-  // inside .heatmap-wrapper. Scroll that element to show the most recent
-  // months on narrow viewports.
-  const calHeatmapEl = document.getElementById('cal-heatmap');
-
-  function scrollHeatmapToEnd(): void {
-    if (!calHeatmapEl) return;
-    // Double rAF: cal-heatmap's SVG layout completes across the next
-    // paint, so we wait two frames to read a stable scrollWidth.
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        calHeatmapEl.scrollLeft = calHeatmapEl.scrollWidth;
-      });
-    });
+  // ── Heatmap (shared painter) ───────────────────────────────────────
+  function rangeBounds(range: 'L12M' | string): { startDate: Date; predicate: (d: string) => boolean } {
+    const now = new Date();
+    if (range === 'L12M') {
+      const startDate = new Date(Date.UTC(now.getFullYear(), now.getMonth() - 11, 1));
+      const startKey = dateStr(startDate);
+      return { startDate, predicate: (d) => d >= startKey };
+    }
+    const yearNum = parseInt(range, 10);
+    return { startDate: new Date(Date.UTC(yearNum, 0, 1)), predicate: (d) => d.startsWith(range) };
   }
 
-  async function renderHeatmap(selectedYear: string, metric: string): Promise<void> {
-    if (!vibestatsData) return;
-
-    if (calInstance) { calInstance.destroy(); calInstance = null; }
-
-    const calData = Object.entries(vibestatsData.days)
-      .filter(([date]) => date.startsWith(selectedYear))
-      .map(([date, v]) => ({ date, value: metricValue(v, metric) }));
-
-    const now = new Date();
-    const yearNum = parseInt(selectedYear, 10);
-    const isCurrentYear = yearNum === now.getFullYear();
-    const startDate = isCurrentYear
-      ? new Date(yearNum - 1, now.getMonth(), now.getDate())
-      : new Date(`${selectedYear}-01-01`);
-    const range = isCurrentYear ? 13 : 12;
-    const scale = colorScale(metric);
-
+  async function paintHeatmap(
+    selector: string,
+    startDate: Date,
+    calData: Array<{ date: string; value: number }>,
+    scale: { range: string[]; domain: number[] },
+    tooltipText: (value: number | null, djs: { format: (f: string) => string }) => string,
+  ): Promise<CalHeatmap> {
+    // Size cells so the 52-week grid fills the card width (no dead space).
+    const host = document.querySelector(selector) as HTMLElement | null;
+    const w = host?.clientWidth ?? 800;
+    const cell = Math.max(10, Math.min(15, Math.round(w / 53) - 3));
     const cal = new CalHeatmap();
     await cal.paint(
       {
-        itemSelector: '#cal-heatmap',
-        data: {
-          source: calData,
-          x: (datum) => +new Date(datum['date'] as string),
-          y: 'value',
-          defaultValue: 0,
-        },
+        itemSelector: selector,
+        data: { source: calData, x: (d: { date: string }) => +new Date(d.date), y: 'value', defaultValue: 0 },
         date: { start: startDate },
-        range,
-        domain: {
-          type: 'month',
-          label: { text: 'MMM', textAlign: 'start', position: 'top' },
-          gutter: 4,
-        },
-        subDomain: {
-          type: 'ghDay',
-          radius: 2,
-          width: 14,
-          height: 14,
-          gutter: 3,
-        },
+        range: 12,
+        domain: { type: 'month', label: { text: 'MMM', textAlign: 'start', position: 'bottom' }, gutter: 4 },
+        subDomain: { type: 'ghDay', radius: 2, width: cell, height: cell, gutter: 3 },
         scale: { color: { type: 'threshold', range: scale.range, domain: scale.domain } },
       },
-      [
-        [
-          Tooltip,
-          {
-            text: (_ts: number, value: number | null, djs: { format: (f: string) => string }) => {
-              const dateKey = djs.format('YYYY-MM-DD');
-              const day = vibestatsData?.days[dateKey];
-              if (!day || value === null || value === 0)
-                return `No activity on ${djs.format('MMM D, YYYY')}`;
-              const totalTok = (day.input_tokens ?? 0) + (day.output_tokens ?? 0);
-              const topModel = day.models
-                ? Object.entries(day.models).sort((a, b) => b[1] - a[1])[0]?.[0]
-                : null;
-              const mStr = topModel ? `, ${topModel.replace(/^claude-/, '')}` : '';
-              const tStr = totalTok > 0 ? `, ${fmtTokens(totalTok)} tokens` : '';
-              return `${djs.format('MMM D, YYYY')}: ${day.sessions} session${day.sessions === 1 ? '' : 's'}, ~${day.active_minutes} min${tStr}${mStr}`;
-            },
-          },
-        ],
-      ]
+      [[Tooltip, { text: (_ts: number, value: number | null, djs: { format: (f: string) => string }) => tooltipText(value, djs) }]]
     );
-    calInstance = cal;
-    scrollHeatmapToEnd();
+    return cal;
   }
 
-  // ── Re-scroll heatmap to most-recent on viewport changes ───────────
-  let heatmapResizeTimer = 0;
-  window.addEventListener('resize', () => {
-    window.clearTimeout(heatmapResizeTimer);
-    heatmapResizeTimer = window.setTimeout(scrollHeatmapToEnd, 100);
-  });
+  function scrollToEnd(id: string): void {
+    const el = document.getElementById(id);
+    if (!el) return;
+    requestAnimationFrame(() => requestAnimationFrame(() => { el.scrollLeft = el.scrollWidth; }));
+  }
 
-  // ── Heatmap tabs ───────────────────────────────────────────────────
-  heatmapTabsEl.addEventListener('click', (e) => {
-    const btn = (e.target as HTMLElement).closest('.tab') as HTMLButtonElement | null;
-    if (!btn || !vibestatsData) return;
-    const metric = btn.dataset.metric!;
-    if (metric === currentMetric) return;
-    currentMetric = metric;
-    for (const t of heatmapTabsEl.querySelectorAll('.tab')) {
-      t.classList.toggle('active', t === btn);
+  // Pull the Less/More legend in so its right edge lines up with the heatmap's.
+  function alignHeatmapLegend(): void {
+    const svg = document.querySelector('#cal-heatmap svg') as SVGElement | null;
+    const row = document.querySelector('.stat-row') as HTMLElement | null;
+    if (!svg || !row) return;
+    row.style.paddingRight = '0px';
+    const pad = Math.max(0, Math.round(row.getBoundingClientRect().right - svg.getBoundingClientRect().right));
+    row.style.paddingRight = `${pad}px`;
+  }
+
+  async function renderHeatmap(range: 'L12M' | string, metric: string): Promise<void> {
+    if (!vibestatsData) return;
+    if (calInstance) { calInstance.destroy(); calInstance = null; }
+    const { startDate, predicate } = rangeBounds(range);
+    const calData = Object.entries(vibestatsData.days)
+      .filter(([date]) => predicate(date))
+      .map(([date, v]) => ({ date, value: metricValue(v, metric) }));
+    const scale = colorScale(metric, calData.map(d => d.value));
+
+    // Headline number + caption + legend, all in the metric's colour.
+    const total = calData.reduce((s, d) => s + d.value, 0);
+    heatNumberEl.textContent = metricNumber(metric, total);
+    heatNumberEl.style.color = STEP4[metric];
+    heatCaptionEl.textContent = METRIC_CAPTION[metric] ?? '';
+    heatLegendEl.replaceChildren();
+    for (const c of scale.range) {
+      const sw = document.createElement('span');
+      sw.className = 'swatch';
+      sw.style.background = c;
+      heatLegendEl.appendChild(sw);
     }
-    renderHeatmap(currentYear, metric);
-  });
+    for (const t of heatmapTabsEl.querySelectorAll<HTMLElement>('.pill')) {
+      const active = t.dataset.metric === metric;
+      t.classList.toggle('active', active);
+      t.style.color = active ? STEP4[metric] : '';
+      t.style.background = active ? `color-mix(in srgb, ${STEP4[metric]} 12%, transparent)` : '';
+    }
 
-  // ── Re-render heatmap on theme change ───────────────────────────────
-  const themeBtn = document.getElementById('theme-toggle');
-  themeBtn?.addEventListener('click', () => {
-    // Small delay to let the .dark class toggle first
-    requestAnimationFrame(() => {
-      if (vibestatsData) renderHeatmap(currentYear, currentMetric);
+    calInstance = await paintHeatmap('#cal-heatmap', startDate, calData, scale, (value, djs) => {
+      const dateKey = djs.format('YYYY-MM-DD');
+      const day = vibestatsData?.days[dateKey];
+      if (!day || value === null || value === 0) return `No activity on ${djs.format('MMM D, YYYY')}`;
+      const totalTok = tokensTotal(day);
+      const topModel = day.models ? Object.entries(day.models).sort((a, b) => b[1] - a[1])[0]?.[0] : null;
+      const mStr = topModel ? `, ${topModel.replace(/^claude-/, '')}` : '';
+      const tStr = totalTok > 0 ? `, ${fmtTokens(totalTok)} tokens` : '';
+      return `${djs.format('MMM D, YYYY')}: ${day.sessions} session${day.sessions === 1 ? '' : 's'}, ~${day.active_minutes} min${tStr}${mStr}`;
     });
-  });
+    scrollToEnd('cal-heatmap');
+    requestAnimationFrame(() => requestAnimationFrame(alignHeatmapLegend));
+  }
 
-  // ── Token trend chart ──────────────────────────────────────────────
+  // ── GitHub contributions heatmap (its own card + range) ────────────
+  async function renderGithub(range: 'L12M' | string): Promise<void> {
+    if (!vibestatsData?.github_contributions) return;
+    if (ghInstance) { ghInstance.destroy(); ghInstance = null; }
+    const { startDate, predicate } = rangeBounds(range);
+    const calData = Object.entries(vibestatsData.github_contributions)
+      .filter(([date]) => predicate(date))
+      .map(([date, v]) => ({ date, value: v.total ?? 0 }));
+    const scale = colorScale('github', calData.map(d => d.value));
+    const total = calData.reduce((s, d) => s + d.value, 0);
+    ghCountEl.textContent = `${total.toLocaleString()} contribution${total === 1 ? '' : 's'}`;
+
+    ghInstance = await paintHeatmap('#gh-heatmap', startDate, calData, scale, (value, djs) => {
+      const dateKey = djs.format('YYYY-MM-DD');
+      const gh = vibestatsData?.github_contributions?.[dateKey];
+      if (!gh || value === null || value === 0) return `No contributions on ${djs.format('MMM D, YYYY')}`;
+      const priv = Math.max(0, gh.total - gh.commits - gh.prs - gh.issues - gh.reviews);
+      return `${djs.format('MMM D, YYYY')}: ${gh.total} contribution${gh.total === 1 ? '' : 's'} `
+        + `(${gh.commits} commits, ${gh.prs} PRs, ${gh.issues} issues, ${gh.reviews} reviews, ${priv} private)`;
+    });
+    scrollToEnd('gh-heatmap');
+  }
+
+  // ── Weekly token consumption (12 weeks, stacked) ───────────────────
   function renderTokenChart(data: VibestatsData): void {
-    const days: Array<{ date: string; input: number; output: number }> = [];
-    for (let i = 29; i >= 0; i--) {
-      const d = dateStr(daysAgo(i));
-      const entry = data.days[d];
-      days.push({
-        date: d,
-        input: entry?.input_tokens ?? 0,
-        output: entry?.output_tokens ?? 0,
-      });
-    }
-
-    const maxVal = Math.max(1, ...days.map(d => d.input + d.output));
+    const weeks = weekBuckets().map(({ start, end }) => {
+      const entries = daysInRange(data, start, end);
+      return {
+        input: sumField(entries, e => e.input_tokens ?? 0),
+        output: sumField(entries, e => e.output_tokens ?? 0),
+        cacheCreate: sumField(entries, e => e.cache_creation_tokens ?? 0),
+      };
+    });
+    const maxVal = Math.max(1, ...weeks.map(w => w.input + w.output + w.cacheCreate));
     clearEl(tokenChartEl);
-    clearEl(tokenChartLabelsEl);
-    tokenChartRangeEl.textContent = '(last 30 days)';
-
-    for (const day of days) {
-      const bar = document.createElement('div');
-      bar.className = 'chart-bar';
-      const total = day.input + day.output;
-      const hPct = (total / maxVal) * 100;
-      bar.style.height = `${Math.max(hPct, 2)}%`;
-      const outputPct = total > 0 ? Math.round((day.output / total) * 100) : 50;
-      if (total === 0) {
-        bar.style.background = 'var(--color-border)';
-        bar.style.height = '3%';
-      } else {
-        bar.style.background = `linear-gradient(to top, var(--color-brand) ${outputPct}%, var(--color-brand-light) ${outputPct}%)`;
+    for (const wk of weeks) {
+      const total = wk.output + wk.input + wk.cacheCreate;
+      const col = document.createElement('div');
+      col.className = 'tbar';
+      const fill = document.createElement('div');
+      fill.className = 'tbar-fill';
+      fill.style.height = `${(total / maxVal) * 100}%`;
+      if (total === 0) { fill.classList.add('empty'); fill.style.height = '2%'; }
+      else {
+        // Bottom → top: output (deep), input (mid), cache create (light).
+        for (const [value, color] of [
+          [wk.output, '#ea580c'],
+          [wk.input, '#fb923c'],
+          [wk.cacheCreate, '#fed7aa'],
+        ] as Array<[number, string]>) {
+          const seg = document.createElement('div');
+          seg.className = 'tseg';
+          seg.style.flexBasis = `${(value / total) * 100}%`;
+          seg.style.background = color;
+          fill.appendChild(seg);
+        }
       }
-      bar.title = `${day.date}: ${fmtTokens(day.output)} output, ${fmtTokens(day.input)} input`;
-      tokenChartEl.appendChild(bar);
-    }
-
-    for (let i = 0; i < 30; i += 7) {
-      const lbl = document.createElement('span');
-      const d = new Date(days[i].date + 'T00:00:00');
-      lbl.textContent = d.toLocaleDateString('en', { month: 'short', day: 'numeric' });
-      tokenChartLabelsEl.appendChild(lbl);
+      col.title = `${fmtTokens(wk.output)} output · ${fmtTokens(wk.input)} input · ${fmtTokens(wk.cacheCreate)} cache (${fmtTokens(total)} total)`;
+      col.appendChild(fill);
+      tokenChartEl.appendChild(col);
     }
   }
 
-  // ── Model donut chart ──────────────────────────────────────────────
-  function renderModelChart(data: VibestatsData): void {
-    const modelTotals: Record<string, number> = {};
-    for (const d of Object.values(data.days)) {
-      for (const [model, count] of Object.entries(d.models ?? {})) {
-        modelTotals[model] = (modelTotals[model] ?? 0) + count;
+  // ── Weekly model token usage (stacked area) ────────────────────────
+  function renderModelAreaChart(range: 'L12M' | string): void {
+    if (!vibestatsData) return;
+    const { startDate, predicate } = rangeBounds(range);
+    const entries = Object.entries(vibestatsData.days)
+      .filter(([date]) => predicate(date))
+      .sort(([a], [b]) => a.localeCompare(b));
+    const totals: Record<string, number> = {};
+    for (const [, day] of entries) {
+      for (const [model, total] of Object.entries(modelTokenTotals(day))) {
+        totals[model] = (totals[model] ?? 0) + total;
       }
     }
-
-    const sorted = Object.entries(modelTotals).sort((a, b) => b[1] - a[1]);
-    const total = sorted.reduce((s, [, v]) => s + v, 0);
-    clearEl(modelChartEl);
-    if (total === 0) {
-      const msg = document.createElement('p');
-      msg.style.cssText = 'color:var(--color-text-muted);font-size:0.85rem';
-      msg.textContent = 'No model data available';
-      modelChartEl.appendChild(msg);
+    const models = Object.entries(totals).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 6).map(([model]) => model);
+    const series = [...models, ...(Object.keys(totals).length > models.length ? ['Others'] : [])];
+    clearEl(modelAreaChartEl);
+    clearEl(modelAreaLegendEl);
+    if (entries.length === 0 || series.length === 0) {
+      modelAreaChartEl.textContent = 'No model data available';
       return;
     }
 
-    const colors = ['var(--color-brand)', 'var(--c-blue)', 'var(--c-purple)', 'var(--c-cyan)', 'var(--color-text-muted)'];
-    const top: Array<[string, number]> = sorted.slice(0, 4);
-    const otherTotal = sorted.slice(4).reduce((s, [, v]) => s + v, 0);
-    if (otherTotal > 0) top.push(['Other', otherTotal]);
-
-    const gradientParts: string[] = [];
-    const slices: Array<{ name: string; pct: number; color: string }> = [];
-    let cumPct = 0;
-    for (let i = 0; i < top.length; i++) {
-      const pct = (top[i][1] / total) * 100;
-      const color = colors[i] ?? colors[colors.length - 1];
-      gradientParts.push(`${color} ${cumPct}% ${cumPct + pct}%`);
-      slices.push({ name: top[i][0], pct: Math.round(pct), color });
-      cumPct += pct;
-    }
-
-    const donut = document.createElement('div');
-    donut.className = 'donut';
-    donut.style.background = `conic-gradient(${gradientParts.join(', ')})`;
-    const legend = document.createElement('div');
-    legend.className = 'donut-legend';
-    for (const s of slices) {
-      const item = document.createElement('div');
-      item.className = 'legend-item';
-      const dot = document.createElement('span');
-      dot.className = 'legend-dot';
-      dot.style.background = s.color;
-      const label = document.createElement('span');
-      label.textContent = `${s.name.replace(/^claude-/, '').replace(/-(\d)/, ' $1')} — ${s.pct}%`;
-      item.appendChild(dot);
-      item.appendChild(label);
-      legend.appendChild(item);
-    }
-    modelChartEl.appendChild(donut);
-    modelChartEl.appendChild(legend);
-  }
-
-  // ── Sparklines ─────────────────────────────────────────────────────
-  function renderSparklines(data: VibestatsData): void {
-    const now = new Date();
-    const weeks: Array<{ sessions: number; tokens: number; minutes: number; messages: number }> = [];
-    for (let w = 11; w >= 0; w--) {
-      const weekEnd = new Date(now);
-      weekEnd.setDate(weekEnd.getDate() - w * 7);
-      const weekStart = new Date(weekEnd);
-      weekStart.setDate(weekStart.getDate() - 6);
-      const entries = daysInRange(data, weekStart, weekEnd);
-      weeks.push({
-        sessions: sumField(entries, e => e.sessions),
-        tokens: sumField(entries, e => (e.input_tokens ?? 0) + (e.output_tokens ?? 0)),
-        minutes: sumField(entries, e => e.active_minutes),
-        messages: sumField(entries, e => e.message_count ?? 0),
+    const endDate = range === 'L12M' ? new Date() : new Date(Date.UTC(Number(range), 11, 31));
+    const days: Array<{ date: string; values: number[] }> = [];
+    for (const d = new Date(startDate); d <= endDate; d.setUTCDate(d.getUTCDate() + 1)) {
+      const date = dateStr(d);
+      const modelTotals = modelTokenTotals(vibestatsData.days[date] ?? { sessions: 0, active_minutes: 0 });
+      days.push({
+        date,
+        values: series.map(model => model === 'Others'
+          ? Object.entries(modelTotals).filter(([name]) => !models.includes(name)).reduce((sum, [, value]) => sum + value, 0)
+          : modelTotals[model] ?? 0),
       });
     }
+    const weeks = Array.from({ length: Math.ceil(days.length / 7) }, (_, index) => {
+      const bucket = days.slice(index * 7, index * 7 + 7);
+      return {
+        date: bucket[0].date,
+        endDate: bucket[bucket.length - 1].date,
+        values: series.map((_, seriesIndex) => bucket.reduce((sum, day) => sum + day.values[seriesIndex], 0)),
+      };
+    });
 
-    const latestWeek = weeks[weeks.length - 1];
-    const metrics = [
-      { label: 'Sessions', key: 'sessions' as const, value: String(latestWeek.sessions), color: 'var(--color-brand)' },
-      { label: 'Tokens', key: 'tokens' as const, value: fmtTokens(latestWeek.tokens), color: 'var(--c-blue)' },
-      { label: 'Active min', key: 'minutes' as const, value: `${latestWeek.minutes}m`, color: 'var(--c-green)' },
-      { label: 'Messages', key: 'messages' as const, value: latestWeek.messages.toLocaleString(), color: 'var(--c-purple)' },
-    ];
+    const WIDTH = 900, HEIGHT = 202, LEFT = 62, TOP = 12, RIGHT = 12, BOTTOM = 30;
+    const plotWidth = WIDTH - LEFT - RIGHT, plotHeight = HEIGHT - TOP - BOTTOM;
+    const max = Math.max(1, ...weeks.map(week => week.values.reduce((sum, value) => sum + value, 0)));
+    const x = (index: number): number => LEFT + (index / Math.max(1, weeks.length - 1)) * plotWidth;
+    const y = (value: number): number => TOP + plotHeight - (value / max) * plotHeight;
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', `0 0 ${WIDTH} ${HEIGHT}`);
+    svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', 'Weekly token usage by model');
 
-    clearEl(sparklinesEl);
-    for (const m of metrics) {
-      const row = document.createElement('div');
-      row.className = 'spark-row';
-      const label = document.createElement('span');
-      label.className = 'spark-label';
-      label.textContent = m.label;
-      const sparkline = document.createElement('div');
-      sparkline.className = 'sparkline';
-      const vals = weeks.map(w => w[m.key]);
-      const max = Math.max(1, ...vals);
-      for (let i = 0; i < vals.length; i++) {
-        const bar = document.createElement('div');
-        bar.className = 'spark-bar';
-        bar.style.height = `${Math.max((vals[i] / max) * 100, 3)}%`;
-        bar.style.background = m.color;
-        bar.style.opacity = String(0.3 + (i / vals.length) * 0.7);
-        sparkline.appendChild(bar);
-      }
-      const value = document.createElement('span');
-      value.className = 'spark-value';
-      value.textContent = m.value;
-      row.appendChild(label);
-      row.appendChild(sparkline);
-      row.appendChild(value);
-      sparklinesEl.appendChild(row);
+    for (let step = 0; step <= 4; step++) {
+      const value = max * step / 4;
+      const line = document.createElementNS(svg.namespaceURI, 'line');
+      line.setAttribute('x1', String(LEFT)); line.setAttribute('x2', String(WIDTH - RIGHT));
+      line.setAttribute('y1', String(y(value))); line.setAttribute('y2', String(y(value)));
+      line.setAttribute('class', 'model-area-grid');
+      svg.appendChild(line);
+      const label = document.createElementNS(svg.namespaceURI, 'text');
+      label.setAttribute('x', String(LEFT - 8)); label.setAttribute('y', String(y(value) + 4));
+      label.setAttribute('class', 'model-area-label'); label.setAttribute('text-anchor', 'end');
+      label.textContent = fmtTokens(Math.round(value));
+      svg.appendChild(label);
     }
+
+    const stacked = weeks.map(() => 0);
+    series.forEach((_, seriesIndex) => {
+      const lower = [...stacked];
+      weeks.forEach((week, index) => { stacked[index] += week.values[seriesIndex]; });
+      const top = weeks.map((_, index) => `${x(index)},${y(stacked[index])}`).join(' L');
+      const bottom = weeks.map((_, index) => `${x(weeks.length - 1 - index)},${y(lower[weeks.length - 1 - index])}`).join(' L');
+      const path = document.createElementNS(svg.namespaceURI, 'path');
+      path.setAttribute('d', `M${top} L${bottom} Z`);
+      path.setAttribute('fill', MODEL_COLORS[seriesIndex]);
+      path.setAttribute('class', 'model-area-fill');
+      svg.appendChild(path);
+    });
+
+    const guide = document.createElementNS(svg.namespaceURI, 'line');
+    guide.setAttribute('y1', String(TOP)); guide.setAttribute('y2', String(TOP + plotHeight));
+    guide.setAttribute('class', 'model-area-guide'); guide.setAttribute('visibility', 'hidden');
+    svg.appendChild(guide);
+    const tooltip = document.createElement('div');
+    tooltip.className = 'model-area-tooltip';
+    tooltip.setAttribute('role', 'tooltip');
+    tooltip.hidden = true;
+    const hits: SVGRectElement[] = [];
+    const hideTooltip = (): void => {
+      tooltip.hidden = true;
+      guide.setAttribute('visibility', 'hidden');
+    };
+    const showTooltip = (index: number): void => {
+      const week = weeks[index];
+      const total = week.values.reduce((sum, value) => sum + value, 0);
+      const heading = document.createElement('strong');
+      heading.textContent = `${week.date} – ${week.endDate}`;
+      const totalEl = document.createElement('span');
+      totalEl.className = 'model-area-tooltip-total';
+      totalEl.textContent = `Total ${fmtTokens(Math.round(total))}`;
+      tooltip.replaceChildren(heading, totalEl);
+      series.forEach((model, seriesIndex) => {
+        const row = document.createElement('span');
+        row.className = 'model-area-tooltip-row';
+        const swatch = document.createElement('span');
+        swatch.className = 'model-area-tooltip-swatch';
+        swatch.style.background = MODEL_COLORS[seriesIndex];
+        const label = document.createElement('span');
+        label.textContent = formatModelLabel(model);
+        const value = document.createElement('span');
+        value.textContent = fmtTokens(Math.round(week.values[seriesIndex]));
+        row.append(swatch, label, value);
+        tooltip.appendChild(row);
+      });
+      guide.setAttribute('x1', String(x(index))); guide.setAttribute('x2', String(x(index)));
+      guide.setAttribute('visibility', 'visible');
+      tooltip.hidden = false;
+      const pointX = x(index) / WIDTH * modelAreaChartEl.clientWidth;
+      tooltip.style.left = `${Math.max(4, Math.min(pointX - tooltip.offsetWidth / 2, modelAreaChartEl.clientWidth - tooltip.offsetWidth - 4))}px`;
+      const cardRect = modelAreaChartEl.closest('.model-area-card')!.getBoundingClientRect();
+      const chartRect = modelAreaChartEl.getBoundingClientRect();
+      const minTop = cardRect.top - chartRect.top + 4;
+      const maxTop = cardRect.bottom - chartRect.top - tooltip.offsetHeight - 4;
+      tooltip.style.top = `${Math.max(minTop, Math.min(4, maxTop))}px`;
+    };
+    weeks.forEach((week, index) => {
+      const hit = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+      const left = index === 0 ? LEFT : (x(index - 1) + x(index)) / 2;
+      const right = index === weeks.length - 1 ? WIDTH - RIGHT : (x(index) + x(index + 1)) / 2;
+      const total = week.values.reduce((sum, value) => sum + value, 0);
+      const label = `${week.date} to ${week.endDate}, total ${fmtTokens(Math.round(total))}: ${series.map((model, i) => `${formatModelLabel(model)} ${fmtTokens(Math.round(week.values[i]))}`).join(', ')}`;
+      hit.setAttribute('x', String(left)); hit.setAttribute('width', String(right - left));
+      hit.setAttribute('y', String(TOP)); hit.setAttribute('height', String(plotHeight));
+      hit.setAttribute('class', 'model-area-hit'); hit.setAttribute('tabindex', index === 0 ? '0' : '-1');
+      hit.setAttribute('aria-label', label);
+      hit.addEventListener('pointerenter', () => showTooltip(index));
+      hit.addEventListener('pointerleave', hideTooltip);
+      hit.addEventListener('focus', () => showTooltip(index));
+      hit.addEventListener('blur', hideTooltip);
+      hit.addEventListener('keydown', (event: KeyboardEvent) => {
+        if (event.key === 'Escape') { hit.blur(); return; }
+        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+        event.preventDefault();
+        const next = Math.max(0, Math.min(index + (event.key === 'ArrowRight' ? 1 : -1), hits.length - 1));
+        hit.setAttribute('tabindex', '-1');
+        hits[next].setAttribute('tabindex', '0');
+        hits[next].focus();
+      });
+      hits.push(hit);
+      svg.appendChild(hit);
+    });
+
+    for (let step = 0; step <= 4; step++) {
+      const index = Math.round((weeks.length - 1) * step / 4);
+      const label = document.createElementNS(svg.namespaceURI, 'text');
+      label.setAttribute('x', String(x(index))); label.setAttribute('y', String(HEIGHT - 6));
+      label.setAttribute('class', 'model-area-label');
+      label.setAttribute('text-anchor', step === 0 ? 'start' : step === 4 ? 'end' : 'middle');
+      label.textContent = new Date(`${weeks[index].date}T00:00:00Z`).toLocaleDateString('en', { month: 'short', year: '2-digit', timeZone: 'UTC' });
+      svg.appendChild(label);
+    }
+    modelAreaChartEl.appendChild(svg);
+    modelAreaChartEl.appendChild(tooltip);
+
+    series.forEach((model, index) => {
+      const item = document.createElement('span');
+      item.className = 'legend-item';
+      const swatch = document.createElement('span');
+      swatch.className = 'legend-swatch';
+      swatch.style.background = MODEL_COLORS[index];
+      item.appendChild(swatch);
+      item.append(formatModelLabel(model));
+      modelAreaLegendEl.appendChild(item);
+    });
   }
 
-  // ── Streak calendar ────────────────────────────────────────────────
-  function renderStreak(data: VibestatsData): void {
-    const activeDates = new Set(Object.keys(data.days));
-    const today = dateStr(new Date());
-
-    let currentStreak = 0;
-    const check = new Date(today);
-    while (activeDates.has(dateStr(check))) { currentStreak++; check.setDate(check.getDate() - 1); }
-
-    let longestStreak = 0, streak = 0;
-    const sorted = [...activeDates].sort();
-    for (let i = 0; i < sorted.length; i++) {
-      if (i === 0) { streak = 1; }
-      else {
-        const prev = new Date(sorted[i - 1]);
-        const curr = new Date(sorted[i]);
-        streak = (curr.getTime() - prev.getTime()) / 86_400_000 === 1 ? streak + 1 : 1;
-      }
-      longestStreak = Math.max(longestStreak, streak);
-    }
-
-    streakTitleEl.textContent = `Current Streak — ${currentStreak > 0 ? `${currentStreak} days` : 'none'}`;
-    if (longestStreak > 0) {
-      streakSubEl.textContent = `Your longest streak was ${longestStreak} days.`;
-    }
-
-    const dayNames = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
-    clearEl(streakGridEl);
-    for (let i = 27; i >= 0; i--) {
-      const d = daysAgo(i);
-      const key = dateStr(d);
-      const isActive = activeDates.has(key);
-      const isToday = key === today;
-      const el = document.createElement('div');
-      el.className = `streak-day ${isActive ? 'active' : 'inactive'}${isToday ? ' today' : ''}`;
-      el.textContent = dayNames[d.getDay()];
-      el.title = `${key}: ${isActive ? 'active' : 'no activity'}`;
-      streakGridEl.appendChild(el);
-    }
-  }
-
-  // ── Recent active days ─────────────────────────────────────────────
-  function renderRecentDays(data: VibestatsData): void {
-    const sorted = Object.entries(data.days)
-      .sort(([a], [b]) => b.localeCompare(a))
-      .slice(0, 5);
-
-    clearEl(recentDaysEl);
-    for (const [date, entry] of sorted) {
-      const item = document.createElement('div');
-      item.className = 'timeline-item';
-      const dot = document.createElement('span');
-      dot.className = 'timeline-dot';
-      const dateEl = document.createElement('span');
-      dateEl.className = 'timeline-time';
-      const d = new Date(date + 'T00:00:00');
-      dateEl.textContent = d.toLocaleDateString('en', { month: 'short', day: 'numeric' });
-      const detail = document.createElement('span');
-      detail.className = 'timeline-detail';
-      detail.textContent = `${entry.sessions} session${entry.sessions === 1 ? '' : 's'}, ~${entry.active_minutes} min`;
-      const tokens = document.createElement('span');
-      tokens.className = 'timeline-tokens';
-      const totalTok = (entry.input_tokens ?? 0) + (entry.output_tokens ?? 0);
-      tokens.textContent = totalTok > 0 ? `${fmtTokens(totalTok)} tokens` : '';
-      item.appendChild(dot);
-      item.appendChild(dateEl);
-      item.appendChild(detail);
-      item.appendChild(tokens);
-      recentDaysEl.appendChild(item);
-    }
-  }
-
-  // ── Efficiency metrics ─────────────────────────────────────────────
+  // ── Efficiency (Tokens/min · Cache hit rate · Avg session) ─────────
   function renderEfficiency(data: VibestatsData): void {
     const allDays = Object.values(data.days);
-    const totalTokens = sumField(allDays, e => (e.input_tokens ?? 0) + (e.output_tokens ?? 0));
+    const totalTokens = sumField(allDays, tokensTotal);
     const totalMinutes = sumField(allDays, e => e.active_minutes);
     const totalSessions = sumField(allDays, e => e.sessions);
-    const totalMessages = sumField(allDays, e => e.message_count ?? 0);
-    const totalToolUses = sumField(allDays, e => e.tool_uses ?? 0);
     const totalCacheRead = sumField(allDays, e => e.cache_read_tokens ?? 0);
     const totalCacheCreation = sumField(allDays, e => e.cache_creation_tokens ?? 0);
     const totalInput = sumField(allDays, e => e.input_tokens ?? 0);
 
     const tokPerMin = totalMinutes > 0 ? Math.round(totalTokens / totalMinutes) : 0;
-    const msgsPerSession = totalSessions > 0 ? Math.round(totalMessages / totalSessions) : 0;
     const cacheDenom = totalInput + totalCacheCreation;
     const cacheHitPct = cacheDenom > 0 ? Math.round((totalCacheRead / cacheDenom) * 100) : 0;
-    const toolsPerSession = totalSessions > 0 ? (totalToolUses / totalSessions).toFixed(1) : '0';
+    const avgSession = totalSessions > 0 ? (totalMinutes / totalSessions) : 0;
 
-    const now = new Date();
-    const weeklyTokPerMin: number[] = [];
-    const weeklyMsgsPerSession: number[] = [];
-    const weeklyCacheHit: number[] = [];
-    const weeklyToolsPerSession: number[] = [];
-    for (let w = 11; w >= 0; w--) {
-      const weekEnd = new Date(now);
-      weekEnd.setDate(weekEnd.getDate() - w * 7);
-      const weekStart = new Date(weekEnd);
-      weekStart.setDate(weekStart.getDate() - 6);
-      const entries = daysInRange(data, weekStart, weekEnd);
-      const wTok = sumField(entries, e => (e.input_tokens ?? 0) + (e.output_tokens ?? 0));
+    const wTokPerMin: number[] = [], wCacheHit: number[] = [], wAvgSession: number[] = [];
+    for (const { start, end } of weekBuckets()) {
+      const entries = daysInRange(data, start, end);
+      const wTok = sumField(entries, tokensTotal);
       const wMin = sumField(entries, e => e.active_minutes);
       const wSes = sumField(entries, e => e.sessions);
-      const wMsg = sumField(entries, e => e.message_count ?? 0);
-      const wTool = sumField(entries, e => e.tool_uses ?? 0);
       const wCacheRead = sumField(entries, e => e.cache_read_tokens ?? 0);
       const wInput = sumField(entries, e => e.input_tokens ?? 0);
       const wCacheCreate = sumField(entries, e => e.cache_creation_tokens ?? 0);
-      weeklyTokPerMin.push(wMin > 0 ? wTok / wMin : 0);
-      weeklyMsgsPerSession.push(wSes > 0 ? wMsg / wSes : 0);
+      wTokPerMin.push(wMin > 0 ? wTok / wMin : 0);
       const wd = wInput + wCacheCreate;
-      weeklyCacheHit.push(wd > 0 ? (wCacheRead / wd) * 100 : 0);
-      weeklyToolsPerSession.push(wSes > 0 ? wTool / wSes : 0);
+      wCacheHit.push(wd > 0 ? (wCacheRead / wd) * 100 : 0);
+      wAvgSession.push(wSes > 0 ? wMin / wSes : 0);
     }
 
-    const effMetrics = [
-      { label: 'Tokens/min', value: fmtTokens(tokPerMin), data: weeklyTokPerMin, color: 'var(--c-cyan)' },
-      { label: 'Msgs/session', value: String(msgsPerSession), data: weeklyMsgsPerSession, color: 'var(--color-brand)' },
-      { label: 'Cache hit %', value: `${cacheHitPct}%`, data: weeklyCacheHit, color: 'var(--c-green)', highlight: true },
-      { label: 'Tools/session', value: String(toolsPerSession), data: weeklyToolsPerSession, color: 'var(--c-yellow)' },
+    const rows = [
+      { label: 'Tokens / min', value: fmtTokens(tokPerMin), data: wTokPerMin },
+      { label: 'Cache hit rate', value: `${cacheHitPct}%`, data: wCacheHit },
+      { label: 'Avg session', value: `${avgSession.toFixed(1)}m`, data: wAvgSession },
     ];
-
     clearEl(efficiencyEl);
-    for (const m of effMetrics) {
+    for (const m of rows) {
       const row = document.createElement('div');
-      row.className = 'spark-row';
-      const label = document.createElement('span');
-      label.className = 'spark-label';
-      label.textContent = m.label;
-      const sparkline = document.createElement('div');
-      sparkline.className = 'sparkline';
+      row.className = 'eff-row';
+      const meta = document.createElement('div');
+      meta.className = 'eff-meta';
+      meta.innerHTML = `<span class="eff-label">${m.label}</span><span class="eff-value">${m.value}</span>`;
+      const spark = document.createElement('div');
+      spark.className = 'eff-spark';
       const max = Math.max(1, ...m.data);
       for (let i = 0; i < m.data.length; i++) {
-        const bar = document.createElement('div');
-        bar.className = 'spark-bar';
-        bar.style.height = `${Math.max((m.data[i] / max) * 100, 3)}%`;
-        bar.style.background = m.color;
-        bar.style.opacity = String(0.3 + (i / m.data.length) * 0.7);
-        sparkline.appendChild(bar);
+        const bar = document.createElement('span');
+        bar.style.height = `${Math.max((m.data[i] / max) * 100, 4)}%`;
+        bar.style.opacity = String(0.4 + (i / m.data.length) * 0.6);
+        spark.appendChild(bar);
       }
-      const value = document.createElement('span');
-      value.className = 'spark-value';
-      value.textContent = m.value;
-      if (m.highlight) value.style.color = 'var(--c-green)';
-      row.appendChild(label);
-      row.appendChild(sparkline);
-      row.appendChild(value);
+      row.appendChild(meta);
+      row.appendChild(spark);
       efficiencyEl.appendChild(row);
     }
   }
 
-  // ── Year toggle ────────────────────────────────────────────────────
-  function renderYearToggle(years: string[], selectedYear: string): void {
-    clearEl(yearToggleEl);
-    for (const year of years) {
-      const btn = document.createElement('button');
-      btn.textContent = year;
-      btn.className = 'year-pill' + (year === selectedYear ? ' active' : '');
-      btn.setAttribute('aria-pressed', String(year === selectedYear));
-      btn.addEventListener('click', async () => {
-        currentYear = year;
-        for (const b of yearToggleEl.querySelectorAll('.year-pill')) {
-          b.classList.toggle('active', b === btn);
-          b.setAttribute('aria-pressed', String(b === btn));
-        }
-        await renderHeatmap(year, currentMetric);
-      });
-      yearToggleEl.appendChild(btn);
+  // ── Range selector ─────────────────────────────────────────────────
+  function fillRangeSelect(sel: HTMLSelectElement, years: string[], selected: 'L12M' | string): void {
+    clearEl(sel);
+    for (const r of ['L12M', ...years] as Array<'L12M' | string>) {
+      const opt = document.createElement('option');
+      opt.value = r;
+      opt.textContent = r === 'L12M' ? 'Last 12 months' : r;
+      if (r === selected) opt.selected = true;
+      sel.appendChild(opt);
     }
   }
 
+  // ── Events ─────────────────────────────────────────────────────────
+  heatmapTabsEl.addEventListener('click', (e) => {
+    const btn = (e.target as HTMLElement).closest('.pill') as HTMLButtonElement | null;
+    if (!btn || !vibestatsData) return;
+    const metric = btn.dataset.metric!;
+    if (metric === currentMetric) return;
+    currentMetric = metric;
+    renderHeatmap(currentRange, metric);
+  });
+  yearSelectEl.addEventListener('change', () => { currentRange = yearSelectEl.value; renderHeatmap(currentRange, currentMetric); });
+  modelYearSelectEl.addEventListener('change', () => { modelRange = modelYearSelectEl.value; renderModelAreaChart(modelRange); });
+  ghYearSelectEl.addEventListener('change', () => { ghRange = ghYearSelectEl.value; renderGithub(ghRange); });
+
+  document.getElementById('theme-toggle')?.addEventListener('click', () => {
+    requestAnimationFrame(() => {
+      if (!vibestatsData) return;
+      renderHeatmap(currentRange, currentMetric);
+      if (!githubCardEl.hidden) renderGithub(ghRange);
+    });
+  });
+
+  let resizeTimer = 0;
+  window.addEventListener('resize', () => {
+    window.clearTimeout(resizeTimer);
+    resizeTimer = window.setTimeout(() => {
+      if (!vibestatsData) return;
+      renderHeatmap(currentRange, currentMetric);
+      if (!githubCardEl.hidden) renderGithub(ghRange);
+    }, 150);
+  });
+
+  shareBtnEl.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(window.location.href); shareBtnEl.textContent = 'Copied ✓'; }
+    catch { shareBtnEl.textContent = 'Failed'; }
+    window.setTimeout(() => { shareBtnEl.textContent = 'Share'; }, 1600);
+  });
   // ── Main init ──────────────────────────────────────────────────────
   async function init(): Promise<void> {
-    if (!username) {
-      showError(`No vibestats data found for @${rawSegment || 'unknown'}`);
-      return;
-    }
-
+    if (!username) { showError(`No vibestats data found for @${rawSegment || 'unknown'}`); return; }
     let data: VibestatsData;
     try {
-      const earlyPromise = (window as Record<string, unknown>).__vibestatsData as
-        | Promise<VibestatsData | null> | undefined;
+      const earlyPromise = window.__vibestatsData as Promise<VibestatsData | null> | undefined;
       if (earlyPromise) {
         const result = await earlyPromise;
         if (!result) { showError(`No vibestats data found for @${username}`); return; }
         data = result;
       } else {
-        const url = `https://raw.githubusercontent.com/${username}/${username}/main/vibestats/data.json`;
-        const resp = await fetch(url);
+        const url = `https://raw.githubusercontent.com/${username}/${username}/main/vibestats/data.json?v=${Date.now()}`;
+        const resp = await fetch(url, { cache: 'no-store' });
         if (!resp.ok) { showError(`No vibestats data found for @${username}`); return; }
         data = (await resp.json()) as VibestatsData;
       }
     } catch { showError(`No vibestats data found for @${username}`); return; }
 
     if (!data || typeof data.days !== 'object' || data.days === null) {
-      showError(`No vibestats data found for @${username}`);
-      return;
+      showError(`No vibestats data found for @${username}`); return;
     }
-
     vibestatsData = data;
 
-    const years = [...new Set(Object.keys(data.days).map(d => d.slice(0, 4)))].sort((a, b) => b.localeCompare(a));
+    const years = [...new Set([
+      ...Object.keys(data.days),
+      ...Object.keys(data.github_contributions ?? {}),
+    ].map(d => d.slice(0, 4)))].sort((a, b) => b.localeCompare(a));
     if (years.length === 0) { showError(`No vibestats data found for @${username}`); return; }
 
-    const nowYear = String(new Date().getFullYear());
-    currentYear = years.includes(nowYear) ? nowYear : years[0];
+    // Profile meta: "Tracking since <Mon YYYY> · Claude Code + Codex"
+    const dayKeys = Object.keys(data.days).sort();
+    const since = dayKeys.length ? new Date(dayKeys[0] + 'T00:00:00') : null;
+    const sinceStr = since ? since.toLocaleDateString('en', { month: 'short', year: 'numeric' }) : '';
+    subtitleEl.textContent = sinceStr
+      ? `Tracking since ${sinceStr} · Claude Code + Codex`
+      : 'AI Coding Analytics';
 
-    const dayCount = Object.keys(data.days).length;
-    const generated = new Date(data.generated_at);
-    const ago = Math.round((Date.now() - generated.getTime()) / 3_600_000);
-    subtitleEl.textContent = `Claude Code Analytics \u00B7 ${dayCount} active days \u00B7 updated ${ago < 1 ? 'just now' : `${ago}h ago`}`;
+    // Machines pill (only if the aggregate exposes a machine list).
+    const machineCount = Array.isArray(data.machines) ? data.machines.length : 0;
+    if (machineCount > 0) {
+      machinesPillEl.textContent = `${machineCount} machine${machineCount === 1 ? '' : 's'}`;
+      machinesPillEl.hidden = false;
+    }
+
+    currentRange = 'L12M';
+    modelRange = 'L12M';
+    ghRange = 'L12M';
 
     loadingEl.hidden = true;
     contentEl.hidden = false;
 
     renderKPIs(data);
-    renderYearToggle(years, currentYear);
-    await renderHeatmap(currentYear, currentMetric);
+    fillRangeSelect(yearSelectEl, years, currentRange);
+    await renderHeatmap(currentRange, currentMetric);
     renderTokenChart(data);
-    renderModelChart(data);
-    renderSparklines(data);
-    renderStreak(data);
-    renderRecentDays(data);
+    fillRangeSelect(modelYearSelectEl, [...new Set(Object.keys(data.days).map(d => d.slice(0, 4)))].sort((a, b) => b.localeCompare(a)), modelRange);
+    renderModelAreaChart(modelRange);
     renderEfficiency(data);
+
+    if (data.github_contributions && Object.keys(data.github_contributions).length > 0) {
+      githubCardEl.hidden = false;
+      fillRangeSelect(ghYearSelectEl, years, ghRange);
+      await renderGithub(ghRange);
+    }
   }
 
   init();
 </script>
 
-<!-- Scoped: only for elements in the Astro template -->
+<!-- Scoped: Astro-template elements -->
 <style>
-  .dashboard {
-    max-width: 1120px;
-    margin: 2rem auto;
-    padding: 0 1.5rem;
+  .dashboard { max-width: 60rem; margin: 2rem auto; padding: 0 1.5rem; }
+
+  /* Profile header */
+  .profile { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 1rem; margin-bottom: 2rem; }
+  .profile-left { display: flex; align-items: center; gap: 1rem; }
+  .avatar { width: 56px; height: 56px; border-radius: 50%; border: 2px solid var(--border); object-fit: cover; flex-shrink: 0; }
+  .profile-name-row { display: flex; align-items: center; gap: 0.6rem; }
+  .profile h1 { font-family: var(--font-display); font-size: 1.6rem; font-weight: 700; margin: 0; color: var(--text); }
+  .machines-pill {
+    font-family: var(--font-mono); font-size: 0.7rem; padding: 0.2rem 0.6rem; border-radius: 999px;
+    background: var(--accent-tint); border: 1px solid var(--accent-line); color: var(--accent);
   }
-  .dash-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 1rem;
-    margin-bottom: 1.5rem;
+  .profile-meta { font-size: 0.85rem; color: var(--muted); margin: 0.2rem 0 0; }
+  .profile-actions { display: flex; gap: 0.6rem; }
+  .btn-secondary, .btn-primary {
+    padding: 0.5rem 1rem; border-radius: 9px; font-size: 0.85rem; font-weight: 600; cursor: pointer;
+    font-family: inherit; transition: all 0.15s; text-decoration: none; display: inline-flex; align-items: center;
   }
-  .dash-header-left {
-    display: flex;
-    align-items: center;
-    gap: 0.75rem;
-  }
-  .dash-avatar {
-    width: 48px;
-    height: 48px;
-    border-radius: 50%;
-    border: 2px solid var(--color-border);
-    object-fit: cover;
-    flex-shrink: 0;
-  }
-  .dash-header h1 {
-    font-size: 1.5rem;
-    font-weight: 700;
-    margin: 0;
-    color: var(--color-brand);
-  }
-  .dash-meta {
-    font-size: 0.8rem;
-    color: #6b7280;
-    margin: 0.25rem 0 0;
-  }
-  :global(.dark) .dash-meta { color: #94a3b8; }
-  .state-msg {
-    text-align: center;
-    padding: 2rem;
-    color: #6b7280;
-  }
+  .btn-secondary { background: var(--surface); border: 1px solid var(--border); color: var(--text); }
+  .btn-secondary:hover { background: var(--surface2); }
+  .btn-primary { background: var(--accent); border: 1px solid var(--accent); color: var(--on-accent); }
+  .btn-primary:hover { background: var(--accent-hover); }
+  .state-msg { text-align: center; padding: 3rem; color: var(--muted); }
   .state-msg.error { color: #dc2626; }
   .spinner {
-    width: 24px; height: 24px;
-    margin: 0 auto 0.5rem;
-    border: 3px solid #e5e7eb;
-    border-top-color: #f97316;
-    border-radius: 50%;
+    width: 24px; height: 24px; margin: 0 auto 0.5rem;
+    border: 3px solid var(--border); border-top-color: var(--accent); border-radius: 50%;
     animation: spin 0.6s linear infinite;
   }
   @keyframes spin { to { transform: rotate(360deg); } }
+
   .card {
-    background: var(--color-card-bg);
-    border: 1px solid var(--color-card-border);
-    border-radius: 12px;
-    padding: 1.25rem;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 1.5rem;
+    box-shadow: 0 14px 38px rgba(20, 20, 55, 0.06);
   }
-  .card-title {
-    font-size: 0.7rem;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    color: var(--color-text-muted);
-    margin-bottom: 1rem;
-    font-weight: 600;
+  :global(.dark) .card { box-shadow: 0 18px 46px rgba(0, 0, 0, 0.4); }
+  .card + .card, .three-col, .model-area-card, .gh-card { margin-top: 1rem; }
+  .card-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 1.25rem; flex-wrap: wrap; }
+  .card-title { font-family: var(--font-display); font-size: 1.05rem; font-weight: 600; color: var(--text); }
+  .card-meta { font-family: var(--font-mono); font-size: 0.72rem; color: var(--faint); }
+  .card-desc { color: var(--muted); font-size: 0.9rem; margin: 0.4rem 0 1rem; }
+
+  .three-col { display: grid; grid-template-columns: repeat(2, 1fr); gap: 1rem; align-items: stretch; }
+  @media (max-width: 900px) { .three-col { grid-template-columns: 1fr; } }
+  /* cancel the global `.card + .card` top margin that leaks onto the 2nd/3rd
+     grid cells and shrinks their stretched height */
+  .three-col .card { display: flex; flex-direction: column; margin-top: 0; }
+
+  /* Pill tabs + range select */
+  .pill-tabs { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+  .pill {
+    padding: 0.4rem 0.9rem; border-radius: 8px; font-size: 0.82rem; font-weight: 500;
+    color: var(--muted); border: none; background: none; cursor: pointer; font-family: inherit; transition: color 0.15s, background 0.15s;
   }
-  .card-range { font-weight: 400; opacity: 0.7; }
-  .full-width { margin-bottom: 1rem; }
-  .grid-2 {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 1rem;
-    margin-bottom: 1rem;
+  .pill:hover { color: var(--text); }
+  .range-select {
+    font-family: inherit; font-size: 0.8rem; color: var(--text); background: var(--surface);
+    border: 1px solid var(--border); border-radius: 9px; padding: 0.4rem 0.7rem; cursor: pointer;
   }
-  @media (max-width: 768px) {
-    .grid-2 { grid-template-columns: 1fr; }
+
+  /* Heatmap headline */
+  .stat-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 1rem; margin-bottom: 1.25rem; }
+  .big-number { font-family: var(--font-display); font-size: 2.75rem; font-weight: 700; line-height: 1; letter-spacing: -0.02em; }
+  .big-caption { color: var(--muted); font-size: 0.9rem; margin-top: 0.35rem; }
+  .legend-scale { display: flex; align-items: center; gap: 0.5rem; font-size: 0.72rem; color: var(--faint); }
+  .legend-swatches { display: inline-flex; gap: 3px; }
+  .legend-swatches :global(.swatch) { width: 13px; height: 13px; border-radius: 3px; }
+
+  #cal-heatmap, #gh-heatmap { overflow-x: auto; scrollbar-width: none; }
+  #cal-heatmap::-webkit-scrollbar, #gh-heatmap::-webkit-scrollbar { display: none; }
+
+  .model-area-chart { color: var(--muted); font-size: 0.85rem; position: relative; }
+  .model-area-chart :global(svg) { display: block; width: 100%; height: auto; }
+  .model-area-chart :global(.model-area-grid) { stroke: var(--border); stroke-width: 1; }
+  .model-area-chart :global(.model-area-label) { fill: var(--faint); font: 11px var(--font-mono); }
+  .model-area-chart :global(.model-area-fill) { opacity: 0.82; }
+  .model-area-chart :global(.model-area-guide) { stroke: var(--text); stroke-width: 1; stroke-dasharray: 3 3; pointer-events: none; }
+  .model-area-chart :global(.model-area-hit) { fill: transparent; cursor: crosshair; outline: none; }
+  :global(.model-area-tooltip) {
+    position: absolute; top: 0.25rem; z-index: 2; width: max-content; max-width: calc(100% - 0.5rem);
+    display: flex; flex-direction: column; gap: 0.25rem; padding: 0.65rem 0.75rem; border: 1px solid var(--border);
+    border-radius: 9px; background: var(--surface2); color: var(--text); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+    font-family: var(--font-mono); font-size: 0.68rem; pointer-events: none;
   }
-  .tabs {
-    display: flex;
-    gap: 0;
-    margin-bottom: 1rem;
-    border-bottom: 1px solid var(--color-card-border);
-  }
-  .tab {
-    padding: 0.5rem 1rem;
-    font-size: 0.78rem;
-    color: var(--color-text-muted);
-    border: none;
-    border-bottom: 2px solid transparent;
-    cursor: pointer;
-    background: none;
-    font-family: inherit;
-    transition: color 0.15s;
-  }
-  .tab:hover { color: var(--color-text); }
-  .tab.active {
-    color: var(--color-brand);
-    border-bottom-color: var(--color-brand);
-  }
-  .heatmap-wrapper {
-    display: flex;
-    align-items: flex-start;
-    overflow-x: auto;
-  }
-  .day-labels {
-    display: flex;
-    flex-direction: column;
-    padding-top: 22px;
-    margin-right: 4px;
-    flex-shrink: 0;
-  }
-  .day-labels span {
-    height: 14px;
-    margin-bottom: 3px;
-    font-size: 10px;
-    line-height: 14px;
-    color: var(--color-text-muted);
-  }
-  .streak-sub {
-    font-size: 0.8rem;
-    color: var(--color-text-dim);
-    margin-bottom: 1rem;
-  }
+  :global(.model-area-tooltip[hidden]) { display: none; }
+  :global(.model-area-tooltip-total) { color: var(--muted); }
+  :global(.model-area-tooltip-row) { display: grid; grid-template-columns: 8px minmax(0, 1fr) auto; align-items: center; gap: 0.4rem; }
+  :global(.model-area-tooltip-row span:nth-child(2)) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  :global(.model-area-tooltip-swatch) { width: 8px; height: 8px; border-radius: 2px; }
+
+  /* GitHub card inner panel */
+  .gh-panel { border: 1px solid var(--border); border-radius: 12px; padding: 1.1rem; background: var(--surface2); }
+  .gh-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 1rem; flex-wrap: wrap; }
+  .gh-panel-label { font-family: var(--font-mono); font-size: 0.78rem; color: var(--muted); }
+  .gh-panel-right { display: flex; align-items: center; gap: 0.9rem; }
+  .gh-count { font-family: var(--font-mono); font-size: 0.74rem; color: var(--faint); }
+
+  .star-line { margin-top: 3rem; text-align: center; font-size: 0.95rem; color: var(--muted); }
+  .star-line a { color: var(--accent); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
+  .star-line a:hover { color: var(--accent-hover); }
 </style>
 
-<!-- Global: CSS variables + all dynamically created element styles -->
+<!-- Global: tokens already in global.css; only dynamically-created elements here -->
 <style is:global>
-  /* ── CSS Variables ─────────────────────────────────────────────── */
-  :root {
-    --color-brand: #f97316;
-    --color-brand-light: #fb923c;
-    --color-border: #e5e7eb;
-    --color-card-bg: #f9fafb;
-    --color-card-border: #e5e7eb;
-    --color-text: #111827;
-    --color-text-dim: #6b7280;
-    --color-text-muted: #9ca3af;
-    --c-green: #22c55e;
-    --c-blue: #3b82f6;
-    --c-purple: #a855f7;
-    --c-cyan: #06b6d4;
-    --c-yellow: #eab308;
-  }
-  .dark {
-    --color-border: #334155;
-    --color-card-bg: #1e293b;
-    --color-card-border: #334155;
-    --color-text: #e2e8f0;
-    --color-text-dim: #94a3b8;
-    --color-text-muted: #64748b;
-  }
-
-  /* ── Year pills ─────────────────────────────────────────────────── */
-  .year-pills { display: flex; gap: 0.5rem; }
-  .year-pill {
-    padding: 0.25rem 0.75rem;
-    border-radius: 999px;
-    font-size: 0.8rem;
-    background: var(--color-card-bg);
-    border: 1px solid var(--color-card-border);
-    color: var(--color-text-dim);
-    cursor: pointer;
-    font-family: inherit;
-    transition: all 0.15s;
-  }
-  .year-pill:hover { border-color: var(--color-text-muted); }
-  .year-pill.active {
-    background: var(--color-brand);
-    border-color: var(--color-brand);
-    color: #fff;
-    font-weight: 600;
-  }
-
-  /* ── Info tooltips ───────────────────────────────────────────────── */
+  /* Info tooltips */
   .info-icon {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 14px;
-    height: 14px;
-    border-radius: 50%;
-    border: 1px solid var(--color-text-muted);
-    font-size: 0.55rem;
-    font-weight: 700;
-    font-style: italic;
-    color: var(--color-text-muted);
-    cursor: help;
-    position: relative;
-    vertical-align: middle;
-    margin-left: 4px;
-    flex-shrink: 0;
+    display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px;
+    border-radius: 50%; border: 1px solid var(--faint); font-size: 0.55rem; font-weight: 700; font-style: italic;
+    color: var(--faint); cursor: help; position: relative; vertical-align: middle; margin-left: 4px; flex-shrink: 0;
   }
-  .info-icon:hover {
-    border-color: var(--color-brand);
-    color: var(--color-brand);
-  }
+  .info-icon:hover { border-color: var(--accent); color: var(--accent); }
   .info-tooltip {
-    display: none;
-    position: absolute;
-    bottom: calc(100% + 8px);
-    left: 50%;
-    transform: translateX(-50%);
-    background: var(--color-text, #111827);
-    color: #fff;
-    font-size: 0.72rem;
-    font-weight: 400;
-    font-style: normal;
-    line-height: 1.4;
-    padding: 0.5rem 0.75rem;
-    border-radius: 6px;
-    width: max-content;
-    max-width: 240px;
-    z-index: 100;
-    pointer-events: none;
-    text-transform: none;
-    letter-spacing: normal;
-  }
-  .dark .info-tooltip {
-    background: #e2e8f0;
-    color: #0f172a;
+    display: none; position: absolute; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%);
+    background: var(--text); color: var(--bg); font-size: 0.72rem; font-weight: 400; font-style: normal; line-height: 1.4;
+    padding: 0.5rem 0.75rem; border-radius: 6px; width: max-content; max-width: 240px; z-index: 100;
+    pointer-events: none; text-transform: none; letter-spacing: normal;
   }
   .info-tooltip::after {
-    content: '';
-    position: absolute;
-    top: 100%;
-    left: 50%;
-    transform: translateX(-50%);
-    border: 5px solid transparent;
-    border-top-color: var(--color-text, #111827);
+    content: ''; position: absolute; top: 100%; left: 50%; transform: translateX(-50%);
+    border: 5px solid transparent; border-top-color: var(--text);
   }
-  .dark .info-tooltip::after {
-    border-top-color: #e2e8f0;
-  }
-  .info-icon:hover .info-tooltip {
-    display: block;
-  }
+  .info-icon:hover .info-tooltip { display: block; }
 
-  /* ── KPI Row ────────────────────────────────────────────────────── */
-  .kpi-row {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-    gap: 0.75rem;
-    margin-bottom: 1.5rem;
-  }
+  /* KPI row */
+  .kpi-row { display: grid; grid-template-columns: repeat(6, 1fr); gap: 0.75rem; margin-bottom: 1.5rem; }
+  @media (max-width: 900px) { .kpi-row { grid-template-columns: repeat(3, 1fr); } }
+  @media (max-width: 540px) { .kpi-row { grid-template-columns: repeat(2, 1fr); } }
   .kpi {
-    background: var(--color-card-bg);
-    border: 1px solid var(--color-card-border);
-    border-radius: 10px;
-    padding: 1rem 1.25rem;
-    display: flex;
-    flex-direction: column;
-    gap: 0.2rem;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 1rem 1.1rem;
+    display: flex; flex-direction: column; gap: 0.3rem; box-shadow: 0 14px 38px rgba(20, 20, 55, 0.05);
   }
-  .kpi-header {
-    display: flex;
-    align-items: center;
-    gap: 2px;
-  }
-  .kpi-label {
-    font-size: 0.65rem;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    color: var(--color-text-muted);
-  }
-  .kpi-value {
-    font-size: 1.75rem;
-    font-weight: 800;
-    letter-spacing: -0.02em;
-    background: linear-gradient(135deg, var(--color-brand-light), var(--color-brand));
-    -webkit-background-clip: text;
-    -webkit-text-fill-color: transparent;
-    background-clip: text;
-  }
-  .kpi-delta { font-size: 0.72rem; color: var(--c-green); }
+  .dark .kpi { box-shadow: 0 18px 46px rgba(0, 0, 0, 0.35); }
+  .kpi-header { display: flex; align-items: flex-start; gap: 2px; }
+  .kpi-label { font-size: 0.65rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--faint); line-height: 1.25; min-height: 2lh; }
+  .kpi-value { font-family: var(--font-display); font-size: 1.7rem; font-weight: 700; letter-spacing: -0.02em; color: var(--text); }
+  .kpi-value.accent { color: var(--accent); }
+  .kpi-delta { font-size: 0.72rem; color: var(--accent); }
   .kpi-delta.down { color: #ef4444; }
+  .kpi-sub { font-size: 0.74rem; color: var(--muted); }
 
-  /* ── Token chart ────────────────────────────────────────────────── */
-  .chart-area {
-    height: 140px;
-    display: flex;
-    align-items: flex-end;
-    gap: 2px;
-    padding-top: 0.5rem;
-  }
-  .chart-bar {
-    flex: 1;
-    border-radius: 3px 3px 0 0;
-    min-width: 4px;
-    transition: opacity 0.15s;
-    cursor: default;
-  }
-  .chart-bar:hover { opacity: 0.8; }
-  .chart-labels {
-    display: flex;
-    justify-content: space-between;
-    font-size: 0.65rem;
-    color: var(--color-text-muted);
-    margin-top: 0.5rem;
-  }
+  /* Weekly token bars */
+  .token-bars { flex: 1; min-height: 150px; display: flex; align-items: flex-end; gap: 5px; padding-top: 0.5rem; }
+  .tbar { flex: 1; height: 100%; display: flex; align-items: flex-end; background: var(--surface2); border-radius: 4px 4px 0 0; min-width: 6px; }
+  .tbar-fill { width: 100%; border-radius: 4px 4px 0 0; display: flex; flex-direction: column-reverse; overflow: hidden; }
+  .tbar-fill.empty { background: var(--border); }
+  .tseg { width: 100%; }
+  .bars-axis { display: flex; justify-content: space-between; font-family: var(--font-mono); font-size: 0.68rem; color: var(--faint); margin-top: 0.5rem; }
+  .chart-legend { display: flex; flex-wrap: wrap; gap: 1rem; margin-top: 0.9rem; font-size: 0.72rem; color: var(--muted); }
+  .legend-item { display: inline-flex; align-items: center; gap: 0.4rem; }
+  .legend-swatch { width: 10px; height: 10px; border-radius: 3px; }
 
-  /* ── Donut chart ────────────────────────────────────────────────── */
-  .donut-wrapper {
-    display: flex;
-    align-items: center;
-    gap: 1.5rem;
-  }
-  .donut {
-    width: 120px;
-    height: 120px;
-    border-radius: 50%;
-    position: relative;
-    flex-shrink: 0;
-  }
-  .donut::after {
-    content: '';
-    position: absolute;
-    inset: 30%;
-    border-radius: 50%;
-    background: var(--color-card-bg);
-  }
-  .donut-legend {
-    display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
-  }
-  .legend-item {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    font-size: 0.78rem;
-    color: var(--color-text-dim);
-  }
-  .legend-dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    flex-shrink: 0;
-  }
+  /* Efficiency rows */
+  .eff-rows { display: flex; flex-direction: column; gap: 0.25rem; flex: 1; }
+  .eff-row { display: flex; align-items: center; gap: 1rem; padding: 0.85rem 0; border-bottom: 1px solid var(--hair); }
+  .eff-row:last-child { border-bottom: none; }
+  .eff-meta { min-width: 0; flex: 1; }
+  .eff-label { display: block; font-size: 0.78rem; color: var(--muted); }
+  .eff-value { display: block; font-family: var(--font-display); font-size: 1.35rem; font-weight: 700; color: var(--text); }
+  .eff-spark { width: 120px; height: 34px; display: flex; align-items: flex-end; gap: 2px; flex-shrink: 0; }
+  .eff-spark span { flex: 1; background: var(--accent); border-radius: 1.5px; min-height: 2px; }
 
-  /* ── Sparklines ─────────────────────────────────────────────────── */
-  .spark-row {
-    display: flex;
-    align-items: center;
-    gap: 1rem;
-    padding: 0.75rem 0;
-    border-bottom: 1px solid var(--color-card-border);
-  }
-  .spark-row:last-child { border-bottom: none; }
-  .spark-label {
-    width: 90px;
-    font-size: 0.78rem;
-    color: var(--color-text-dim);
-  }
-  .spark-value {
-    width: 70px;
-    font-size: 0.88rem;
-    font-weight: 600;
-    text-align: right;
-    color: var(--color-text);
-  }
-  .sparkline {
-    flex: 1;
-    height: 28px;
-    display: flex;
-    align-items: flex-end;
-    gap: 2px;
-  }
-  .spark-bar {
-    flex: 1;
-    border-radius: 1.5px;
-    min-height: 2px;
-  }
-
-  /* ── Streak ─────────────────────────────────────────────────────── */
-  .streak-visual {
-    display: flex;
-    gap: 3px;
-    flex-wrap: wrap;
-  }
-  .streak-day {
-    width: 20px;
-    height: 20px;
-    border-radius: 4px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 0.55rem;
-    font-weight: 600;
-  }
-  .streak-day.active {
-    background: var(--color-brand);
-    color: white;
-  }
-  .streak-day.inactive {
-    background: var(--color-border);
-    color: var(--color-text-muted);
-  }
-  .streak-day.today {
-    box-shadow: 0 0 0 2px var(--color-brand-light);
-  }
-
-  /* ── Timeline ───────────────────────────────────────────────────── */
-  .timeline {
-    display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
-  }
-  .timeline-item {
-    display: flex;
-    align-items: center;
-    gap: 0.75rem;
-    padding: 0.5rem 0.75rem;
-    border-radius: 8px;
-    transition: background 0.15s;
-  }
-  .timeline-item:hover {
-    background: rgba(249, 115, 22, 0.06);
-  }
-  .timeline-dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: var(--color-brand);
-    flex-shrink: 0;
-  }
-  .timeline-time {
-    font-size: 0.75rem;
-    color: var(--color-text-muted);
-    width: 55px;
-    flex-shrink: 0;
-  }
-  .timeline-detail {
-    font-size: 0.8rem;
-    flex: 1;
-    color: var(--color-text);
-  }
-  .timeline-tokens {
-    font-size: 0.72rem;
-    color: var(--color-text-dim);
-    flex-shrink: 0;
-  }
-
-  /* ── Cal-heatmap container ──────────────────────────────────────── */
-  #cal-heatmap { overflow-x: auto; }
 </style>
